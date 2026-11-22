@@ -52,8 +52,25 @@ export function locateWordText(message:string,raw:{wordText?:unknown;wordStart?:
  }else throw clarify('请明确本次待检测的原文。');
  return WordSource.parse({kind:'message',start,end});
 }
+function selectedWordSources(snapshot:Record<string,any>){
+ return [
+  ...(snapshot.materialSelection?.inputs===false?[]:snapshot.inputIds??[]).map((inputId:string)=>({kind:'input',inputId})),
+  ...(snapshot.materialSelection?.artifacts===false?[]:snapshot.artifactVersions??[]).map((v:any)=>({kind:'artifact',...v})),
+ ];
+}
+/** Quote preparation can identify intent without copying an already selected source ID. */
+export function onlySelectedWordSource(snapshot:Record<string,any>){
+ const sources=selectedWordSources(snapshot);
+ if(sources.length!==1)return;
+ const source=WordSource.parse(sources[0]);
+ if(source.kind==='message'||snapshot.materialSelection?.[source.kind==='input'?'inputs':'artifacts']!==true)return;
+ try{
+  wordSourceText(snapshot,source);
+  return source;
+ }catch(error){if(!(error instanceof AccountError&&error.code==='invalid_request'))throw error;}
+}
 export function defaultWordSource(snapshot:Record<string,any>){
- const sources=[...(snapshot.materialSelection?.inputs===false?[]:snapshot.inputIds??[]).map((inputId:string)=>({kind:'input',inputId})),...(snapshot.materialSelection?.artifacts===false?[]:snapshot.artifactVersions??[]).map((v:any)=>({kind:'artifact',...v}))];
+ const sources=selectedWordSources(snapshot);
  if(sources.length===1)return WordSource.parse(sources[0]);
  if(sources.length>1)throw clarify('一次检查一份文案，请在材料选择中只选本次要检查的文件或稿件。');
  const message=String(snapshot.message);

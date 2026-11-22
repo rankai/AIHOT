@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import { test,after } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
+import { mkdtemp,writeFile,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { sql,closeDb } from '@aihot/backend/db';
 import { config } from '@aihot/backend/config';
 import { stopBoss } from '@aihot/backend/jobs/queue';
+import { publishUpload,uploadKey } from '@aihot/backend/operations/assets';
 import { saveToolPrice,grantCredits } from '@aihot/backend/users/credits';
 import { createSession,quoteTurn,submitTurn,sessionSnapshot,snapshotInput } from '@aihot/backend/assistant/sessions';
 import { enqueueMessage,approveQueuedMessage } from '@aihot/backend/assistant/message-queue';
@@ -13,7 +17,7 @@ import { controlTurn } from '@aihot/backend/assistant/controls';
 import { executeOperationStep } from '@aihot/backend/providers/operations/execute';
 import { parseXhsWords,XHS_WORD_OPERATION as operationId,XHS_WORD_SOURCE } from '@aihot/backend/providers/redfox/xhs-words';
 import { parseMediaTool,queryMediaTool } from '@aihot/backend/providers/redfox/media-tools';
-import { splitWordCheck,freezeWordCheck,defaultWordSource,wordSourceText,locateWordText,wordCheckModelInput } from '@aihot/backend/assistant/word-check-input';
+import { splitWordCheck,freezeWordCheck,defaultWordSource,onlySelectedWordSource,wordSourceText,locateWordText,wordCheckModelInput } from '@aihot/backend/assistant/word-check-input';
 import { applyWordSuggestions,wordCheckInputProjection } from '@aihot/backend/assistant/word-check';
 import { sha256 } from '@aihot/backend/lib/ids';
 import { normalizeToolInput } from '@aihot/backend/users/tool-input';
@@ -44,6 +48,11 @@ test('frozen word scope covers UTF16 lengths, surrogate boundaries and explicit 
  const id=randomUUID();assert.throws(()=>defaultWordSource({...snapshot,inputIds:[id,randomUUID()]}),{code:'invalid_request',statusCode:409,message:'一次检查一份文案，请在材料选择中只选本次要检查的文件或稿件。'});
  assert.throws(()=>defaultWordSource({...snapshot,message:'检查违禁词'}),{code:'invalid_request',statusCode:409,message:'请用“检查：”后粘贴正文，或明确选择一份文件、稿件；混合说明需要明确原文范围。'});
  assert.throws(()=>wordSourceText({...snapshot,inputIds:[id],materialSelection:{inputs:false},selected:[{id,text:'隐式历史'}]},{kind:'input',inputId:id}));
+ const artifactId=randomUUID(),version=2,artifactVersions=[{artifactId,version}];
+ const selection={artifactVersions,materialSelection:{inputs:false,artifacts:true},selected:[{artifact_id:artifactId,version,kind:'xhs-note',content:{body:'已选文案'}}]};
+ assert.deepEqual(onlySelectedWordSource(selection),{kind:'artifact',artifactId,version});
+ assert.equal(onlySelectedWordSource({...selection,materialSelection:{inputs:false,artifacts:false}}),undefined);
+ assert.equal(onlySelectedWordSource({...selection,inputIds:[id],materialSelection:{inputs:true,artifacts:true}}),undefined);
  assert.throws(()=>locateWordText('重复重复',{wordText:'重复'}));
  assert.equal(wordCheckModelInput({...snapshot,selected:[{text:'秘密正文'}],taskScope:{wordCheck:scope}}).selected[0].characters,scope.characters);
 });
@@ -56,7 +65,7 @@ test('word parser keeps three classes, safe positions, per-occurrence English am
  const nested=parseXhsWords({originalContent:'最好文案',content:'<span class="banned-word">最好<span class="sensitive-word">文案</span></span>',prohibitedWordsType:[]},'最好文案');assert.equal(nested.hits.length,2);assert.equal(applyWordSuggestions('最好文案',nested.hits,nested.hits.map(h=>({hitId:h.id,replacement:'文案',reason:'合成'}))).modificationsComplete,false);
  assert.equal(parseMediaTool(operationId,response('普通文案'),{content:'普通文案'})[0]!.data.platform,'tools','old no-platform branch unchanged');
 });
-test('word workflows freeze exact batches, reuse duplicate calls without sleeping parent, and settle report or partial queries',async()=>{
+test('word workflows freeze exact batches, reuse duplicate calls without sleeping parent, and settle report or partial queries',async t=>{
  const [db]=await sql`SELECT current_database() name,inet_server_port() port`;assertConfiguredTestDatabase(db!.name,db!.port);
  const [priorPolicy]=await sql`SELECT * FROM settings WHERE key='assistant.skills.xiaohongshu-creator'`;
  const [priorPrice]=await sql`SELECT * FROM service_prices WHERE service='redfox.query' AND model=${operationId}`;
@@ -64,10 +73,22 @@ test('word workflows freeze exact batches, reuse duplicate calls without sleepin
  const priorBudgets=await sql`SELECT * FROM budgets WHERE service IN ('assistant.text','assistant.quote-preparation','redfox.query')`;
  const restore=await allowTestBudgetScope(['assistant.text','assistant.quote-preparation','redfox.query'],'member'),oldPrivate=config.allowPrivateNetworkFetch;
  const model=`word-${tag()}`;let modelCount=0,queryCount=0,repeated=false,scenario='zero',status=200,drop=false;const requests:any[]=[];
+ const fullRequest='检查这份文件全文的违禁词，给出检测报告和必要的最小修改，不改写其他内容。';
+ const partialRequest='只检查这份文件首段的违禁词。';
  const server=http.createServer((req,res)=>{let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{queryCount++;const input=JSON.parse(body);requests.push(input);assert.equal(req.url,'/story/api/cozeSkill/sensitiveWordSearch');if(input.platform){assert.equal(input.platform,'小红书');assert.equal(input.source,XHS_WORD_SOURCE);assert.equal(req.headers['x-api-key'],'synthetic-key');}else {assert.equal(input.source,undefined);assert.equal(req.headers.redfox_api_key,'synthetic-key');}if(drop){req.socket.destroy();return;}res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(input.platform&&input.content.length>2000?{code:1003,msg:'body.content参数长度超过限制，最大允许2000字符'}:{code:status===200?2000:429,data:response(input.content)}));});});await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const modelStub=await stub((_hit,req)=>{
   modelCount++;const request=JSON.parse(req.body);
-  if(request.response_format?.type==='json_object')return {choices:[{message:{content:JSON.stringify({skillId:'xiaohongshu-creator',moduleId:'M5',delivery:'word-check'})}}],usage:{prompt_tokens:50,completion_tokens:50}};
+  if(request.response_format?.type==='json_object'){
+   const {message,actionHint,selected}=JSON.parse(request.messages[1].content);
+   let recognition:Record<string,unknown>={skillId:'xiaohongshu-creator',moduleId:'M5',delivery:'word-check'};
+   if(message===fullRequest||message===partialRequest){
+    assert.match(request.messages[0].content,/"useSelectedSource":true/);
+    assert.deepEqual(actionHint,[recognition]);
+    assert.equal(selected.filter((item:any)=>item.explicit).length,1);
+    recognition=message===fullRequest?{useSelectedSource:true}:{useSelectedSource:true,clarify:true};
+   }
+   return {choices:[{message:{content:JSON.stringify(recognition)}}],usage:{prompt_tokens:50,completion_tokens:50}};
+  }
   const system=JSON.parse(request.messages[0].content.slice(request.messages[0].content.indexOf('{'))),messages=request.messages.filter((m:any)=>m.role==='tool').map((m:any)=>JSON.parse(m.content)),loaded=messages.find((m:any)=>m.entry);
   assert(!request.messages.some((m:any)=>typeof m.content==='string'&&m.content.includes('甲'.repeat(1000))),'execution model does not receive full source');
   if(!loaded)return completion('load_skill',{skillId:'xiaohongshu-creator',moduleId:'M5'});
@@ -86,6 +107,32 @@ test('word workflows freeze exact batches, reuse duplicate calls without sleepin
   await sql`INSERT INTO service_prices(service,model,currency,input_per_mtok,output_per_mtok,source_url) VALUES ('llm',${model},'CNY',1,2,'http://localhost/synthetic-word')`;
   for(const [kind,provider,name,amount] of [['assistant-turn','assistant',model,7],['query','redfox',operationId,3]] as const){const [price]=await sql`SELECT id,version FROM member_tool_prices WHERE kind=${kind} AND provider=${provider} AND model=${name} AND tier='' AND parameter_match='{}'`;await saveToolPrice({...(price?{id:price.id,expectedVersion:price.version}:{}),kind,provider,model:name,baseCredits:amount,enabled:true,reason:'Synthetic word fixture'},'test');}
   const [user]=await sql`INSERT INTO site_users(username,display_name,password_hash) VALUES (${`words-${tag()}`},'words','synthetic') RETURNING id`;const uid=Number(user!.id);await grantCredits(uid,{amount:1000,reason:'Synthetic word fixture'},'test',randomUUID());
+  await t.test('M5 quick action quotes the selected attachment on first send and rejects conflicting recognition',async()=>{
+   const dataDir=config.dataDir,directory=await mkdtemp(join(tmpdir(),'assistant-word-quote-'));
+   config.dataDir=directory;
+   try{
+    const actor=`user:${uid}`,text='甲'.repeat(3214),file=join(directory,'c-input.txt');
+    await writeFile(file,text);
+    const asset=await publishUpload({actor,key:uploadKey(actor,randomUUID()),file,filename:'c-input.txt',mime:'text/plain',bytes:Buffer.byteLength(text),sha256:sha256(text)});
+    const initialRequest={message:fullRequest,skillSelection:{skillId:'xiaohongshu-creator'},taskHint:{actionId:'xiaohongshu-word-check'},confirmationMode:'manual',attachments:[{assetKey:asset.key}]};
+    const raw={assistantId:'xiaohongshu',initialRequest},key=randomUUID();
+    const beforeModel=modelCount,beforeQuery=queryCount;
+    const created=await createSession(uid,raw,key);
+    const {input,quote}=created.initialRequest;
+    assert.deepEqual(input.taskChoice,{skillId:'xiaohongshu-creator',moduleId:'M5',delivery:'word-check',wordSource:{kind:'input',inputId:input.inputIds[0]}});
+    const scope=JSON.parse(quote.task.scope).wordCheck;
+    assert.equal(scope.label,'c-input.txt');assert.equal(scope.characters,3214);assert.equal(scope.batches.length,2);assert.equal(scope.textHash,sha256(text));
+    assert.equal(quote.amount,13);
+    assert.deepEqual(await createSession(uid,raw,key),created);
+    assert.equal(modelCount,beforeModel+1);
+    const partial=await createSession(uid,{...raw,initialRequest:{...initialRequest,message:partialRequest}},randomUUID());
+    assert.equal(partial.initialRequest.quote,null);
+    assert.equal(partial.initialRequest.input.taskChoice,undefined);
+    assert.equal(modelCount,beforeModel+2);assert.equal(queryCount,beforeQuery);
+    const [ledger]=await sql`SELECT count(*)::int n FROM member_credit_charges WHERE user_id=${uid}`;
+    assert.equal(ledger!.n,0);
+   }finally{config.dataDir=dataDir;await rm(directory,{recursive:true,force:true});}
+  });
   {
    const {sessionId}=await createSession(uid,{assistantId:'creative'},randomUUID());
    const inputIds=[randomUUID(),randomUUID()];
