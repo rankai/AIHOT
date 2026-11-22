@@ -107,7 +107,11 @@ export const businessTools = {
   check_xhs_words:{description:"检查本次冻结原文的一个批次，batch从0开始，按顺序串行，不传文字或改范围。完成全部批次后才保存报告；重复批次复用原结果，未知结果先核对。",schema:z.toJSONSchema(CheckWords)},
   save_xhs_word_check:{description:"全部冻结批次完成后保存检测报告。suggestions仅引用真实hitId并给replacement和reason，只替换该命中原文，不全文重写。疑似英文子串误报保留原文，可不给替换；零命中suggestions为空。",schema:z.toJSONSchema(SaveWordCheck)},
   search_xhs_titles: {description:"按已冻结主题和起始日期查询真实参考标题。1至5个去重词，含逗号最多30单元；仅明确全站主题可空词。生成首查近7天，必要时同词扩期至30天一次；评分仅近30天一次。不传截止日，不自动换词或重发。",schema:z.toJSONSchema(z.object({activationId:z.string().uuid(),keyword:z.string().max(30),startDate:z.iso.date()}).strict())},
-  save_xhs_title_report: {description:"保存真实研究支持的标题生成或评分报告。sampleIds为实际分析样本sourceId；逐条引用同一集合。生成10个不同且最多20码点的标题。评分保留用户原标题，六维0至10，服务端加权分级；非S级给2至3个修改版本和场景，无样本不得保存。",schema:z.toJSONSchema(SaveTitleReport,{io:"input"})},
+  save_xhs_title_report: {
+    description:"保存真实研究支持的标题生成或评分报告。sampleIds为实际分析样本sourceId；逐条引用同一集合。生成10个不同且最多20码点的标题。评分保留用户原标题，六维0至10，服务端加权分级；非S级给2至3个修改版本和场景，无样本不得保存。" +
+      "评标题时，summary和reason只说明措辞的优缺点、样本依据和修改建议。标题数量、评分和等级由报告展示，评语和交付回复不要另报；可照引原标题及真实互动数据。",
+    schema:z.toJSONSchema(SaveTitleReport,{io:"input"}),
+  },
   save_xhs_cover_plan: {description:"保存恰好三套有真实视觉研究依据的封面方案。summary 概括观察到的设计规律，不另报检索、去重或观察数量；页面使用本版研究记录展示这些数据。仅方案用next=plans-only结束；否则next=choose保存后等待用户选择，选择不等于付款。历史方案仅限本轮明确选中版本，修订使用artifactId/baseVersion。",schema:z.toJSONSchema(SaveCoverPlan,{io:"input"})},
   analyze_xhs_covers: { description: "对本回合已查询的真实封面进行视觉分析，最多20个sourceId并说明选样理由。仅创建独立报价，必须人工专用入口批准，旧检索自动授权无效。不得传URL或声称仅凭元数据看过图。", schema:z.toJSONSchema(CoverVisionProposal) },
   search_xhs_covers: { description: "创建爆款封面候选查询报价，最多5个去重词，含分隔逗号总长最多30个UTF-16单元（emoji计2）。每父回合仅一次，必须专用入口人工确认，旧自动授权无效。startDate默认researchClock.earliestDate，须在冻结近30天范围内；供应商T+1数据，仅支持起始日期，不接受endDate。不自动补查或重试；返回元数据不是看图分析。", schema: z.toJSONSchema(SearchInput.omit({ endDate: true }).extend({ keyword: z.string().min(1).max(30).describe("1–5个去重关键词，用英文逗号分隔；包括逗号总长≤30个UTF-16单元，emoji计2。超限需重新精简选择，不截断或拆成多次查询") })) },
