@@ -350,7 +350,7 @@ async function toolsStep(execution: Execution, turn: Record<string, any>) {
             await tx`UPDATE assistant_tool_calls SET state='completed',result=${tx.json(result as never)} WHERE id=${c.id}`;
             await tx`UPDATE assistant_tool_calls SET state='failed',result=${tx.json({error:'no_research_samples',message:'未找到相关参考标题'})} WHERE model_step_id=${step.id} AND state='pending'`;
             await saveResult(tx,execution,{itemKey:`research-empty:${c.id}`,kind:'assistant_research_result',data:{status:'empty',queryRunId:c.child_run_id,rawCount:outcome.rawCount,usableCount:0}});
-            await message(tx,turn.session_id,turn.id,'assistant','未找到相关参考标题，本次未生成标题报告，未交付的创作费用将释放。');
+            await message(tx,turn.session_id,turn.id,'assistant','这次没找到可参考的小红书标题，所以没有生成报告。你可以换个关键词再试试。本次只收已完成的查询费，预留的创作积分会退回。');
             await tx`UPDATE assistant_turns SET phase='completed' WHERE id=${turn.id}`;
             await advanceRun(tx,execution,null);await event(tx,turn.session_id,'call',c.id);return true;
           }
