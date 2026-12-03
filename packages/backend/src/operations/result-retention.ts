@@ -23,7 +23,8 @@ export async function expireOperationResults(now=new Date()){
 }
 async function expireResultBatch(now:Date){
  return sql.begin(async tx=>{
-  const unreferenced=tx`NOT EXISTS(SELECT 1 FROM source_account_bindings b WHERE b.evidence->>'kind'='result' AND b.evidence->>'reference'=z.id::text)
+  const unreferenced=tx`NOT EXISTS(SELECT 1 FROM account_feed_items i WHERE i.result_id=z.id AND i.expires_at>${now})
+     AND NOT EXISTS(SELECT 1 FROM source_account_bindings b WHERE b.evidence->>'kind'='result' AND b.evidence->>'reference'=z.id::text)
      AND NOT EXISTS(SELECT 1 FROM operation_results d WHERE d.kind<>'result_expired' AND (
        (d.kind='result_attachment' AND d.provenance->>'parentResultId'=z.id::text)
        OR (z.kind='query_summary' AND d.data->>'querySummaryId'=z.id::text

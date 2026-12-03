@@ -40,7 +40,7 @@ function AccountContent({ initial }: { initial: AccountMe }) {
   return <div className="mx-auto max-w-[720px] pb-8 pt-5 lg:pt-1">
     <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
       <div><h1 className="text-[24px] font-semibold text-ink">我的账号</h1><p className="mt-1 text-[14px] text-ink-3">管理个人资料与登录密码。</p></div>
-      <Link to="/tools" className={buttonClass("primary")}>使用数据工具</Link>
+      <div className="flex flex-wrap gap-2"><Link to="/account/columns" className={buttonClass("primary")}>我的栏目</Link><Link to="/tools" className={buttonClass()}>使用数据工具</Link></div>
     </header>
     <section className="card mb-5 p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">

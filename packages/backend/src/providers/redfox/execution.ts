@@ -1,3 +1,4 @@
+import {executeColumnCollection} from "../../user-columns/collection.ts";
 import {checkedXDetailOrigin,xDetailContext} from "./x-detail-origin.ts";
 import {recordCollectionFailure} from "../../sources/collection-health.ts";
 import {executeXhsComments} from "./xhs-comments-execution.ts";
@@ -24,6 +25,7 @@ export async function executeRedfoxStep(runId: number, stepVersion: number, jobI
   try { execution = await sql.begin((tx) => claimRun(tx, {runId, stepVersion, generation:run.generation}, jobId)); }
   catch (error) { if (error instanceof StaleOperationError) return { skipped: true }; throw error; }
   try {
+    if(run.step_key==="user-columns.douyin.page"){await executeColumnCollection(execution,run);return {runId};}
     if (run.step_key.startsWith("redfox.xhs_comments.")) {await executeXhsComments(execution,run);return {runId};}
     if (run.step_key.startsWith("redfox.video.")) {await executeVideoStep(execution,run);return {runId};}
     if (run.step_key.startsWith("redfox.ai_search.")) {await executeAiSearchStep(execution,run);return {runId};}
@@ -54,6 +56,7 @@ export async function executeRedfoxStep(runId: number, stepVersion: number, jobI
       try { current = await requireExecution(tx,execution); } catch (e) { if (e instanceof StaleOperationError) return; throw e; }
       if (await settleUnknownReceipt(tx,execution,current)) return;
       if(error instanceof RedfoxRejectedResponseError||error instanceof RedfoxRetryableResponseError)await recordCollectionFailure(tx,current,error.message,error);
+      if (error instanceof RedfoxRetryableResponseError && (current.input.sharedHomepage as {receiptId?:number}|undefined)?.receiptId===error.receiptId) {await setRunState(tx,execution,"needs_review","Shared homepage business rejection; reconcile before retry");return;}
       if (error instanceof RedfoxRetryableResponseError) {
         const [current]=await tx`SELECT retry_count,limits FROM operation_runs WHERE id=${runId}`;
         if (current!.retry_count >= Number(current!.limits.retries??3)) {

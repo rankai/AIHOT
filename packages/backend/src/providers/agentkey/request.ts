@@ -1,3 +1,4 @@
+import {xiaohongshuCatalogOutcome} from './xiaohongshu-cost.ts';
 import {sql} from "../../db.ts";
 import {paidRequest,ProviderRejectedError,retryReceivedRejection,type ReceiptResult} from "../receipts.ts";
 import {receiptOptions,requireExecution,setRunState,type Execution,type RunRow} from "../operations/store.ts";
@@ -47,7 +48,7 @@ export async function requestAgentKey(execution:Execution,run:RunRow,route:Agent
       contractVersion: route.contractVersion, tool: route.tool, params },
     estimatedUsage: { estimatedCredits: route.estimatedCredits },
     requestSummary: { tool: route.tool, endpoint: transport.endpoint, params },
-  }, () => transport.execute(params,route), receiptOptions(execution)); }
+  }, ({priceSnapshot}) => xiaohongshuCatalogOutcome(route.tool,priceSnapshot,()=>transport.execute(params,route)), receiptOptions(execution)); }
   catch (error) {
     if (error instanceof ProviderRejectedError) {
       await sql.begin((tx) => setRunState(tx, execution, "needs_review", "Complete AgentKey rejection retained; manual classification required"));

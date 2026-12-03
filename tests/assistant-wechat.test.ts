@@ -93,8 +93,12 @@ test("wechat v1 accepted authorization recovery plus current single-task researc
    content:{...draft(reuse.sources.map((s:any)=>s.id)),intent:"rewrite",titles:[],tags:[]},researchApplication:{analysisCallId:reuse.sources.find((s:any)=>s.research).research.analysisCallId,explanation:"复用选定研究稿的事实与场景结构"}});
   const searches=messages.filter((m:any)=>m.results),search=searches.at(-1);
   if(mode==="normal" && invalidSearch<2) return completion("search_wechat_articles",{activationId:loaded.activationId,...parameters,...(invalidSearch++===0?{keyword:"a,b,c,d,e,f"}:{startDate:"2026-02-30"})});
-  if(mode==="maximum" && searches.length===1) return completion("search_wechat_articles",{activationId:loaded.activationId,...parameters,keyword:"补充成长"});
-  if(!search){const system=request.messages.find((m:any)=>m.role==="system").content,clock=JSON.parse(system.split("\n可信的冻结目录及限制：").at(-1)).researchClock;return completion("search_wechat_articles",{activationId:loaded.activationId,...parameters,startDate:clock.defaultStartDate,endDate:clock.today});}
+  const followUpSearch=mode==="maximum" && searches.length===1;
+  if(!search || followUpSearch){
+   const system=request.messages.find((m:any)=>m.role==="system").content;
+   const clock=JSON.parse(system.split("\n可信的冻结目录及限制：").at(-1)).researchClock;
+   return completion("search_wechat_articles",{activationId:loaded.activationId,keyword:followUpSearch?"补充成长":parameters.keyword,startDate:clock.defaultStartDate,endDate:clock.today});
+  }
   const ids=search.results.map((r:any)=>`search:${r.id}`),analysis=messages.find((m:any)=>m.analysisCallId);
   if(!analysis){const p={sampleIds:ids,observation:mode==="maximum"?"标题先说明适用场景，摘要用具体问题引出行动，再交代观察和记录方法。接口没有给出互动数据，不能据此比较热度。".repeat(4):"接口没有给出互动数据，不能据此比较热度"};return completion("analyze_wechat_research",{activationId:loaded.activationId,topic:"职场成长",samples:ids.map((sourceId:string)=>({sourceId,relevance:"样本讨论职场成长与行动方法"})),titlePattern:p,openingPattern:p,structurePattern:p,languagePattern:p,interactionPattern:p,keywordPattern:p,applicationPlan:"以实际场景切入并说明行动方法",limitations:[]});}
   const activationId=invalidDraft?"not-a-uuid":loaded.activationId;invalidDraft=false;

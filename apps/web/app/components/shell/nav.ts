@@ -35,6 +35,10 @@ export const NAV_ITEMS: Record<NavigationId, NavigationMeta> = {
 
 export const NAV_GROUPS = ["内容", "模型", "更多"] as const;
 
+const MY_COLUMNS_ITEM: NavigationMeta = {
+  to: "/account/columns", label: "我的栏目", icon: IconList, group: "内容", moreGroup: "内容",
+};
+
 export function navigationUnavailable(id: NavigationEntry["id"], features: { leaderboard: boolean; codexResetMonitor: boolean } = FEATURES): string | null {
   if (id === "leaderboard" && !features.leaderboard) return "行业配置已关闭模型榜";
   if (id === "codexReset" && !features.codexResetMonitor) return "行业配置已关闭重置监控";
@@ -53,7 +57,7 @@ function visibleNavigation(presentation: SitePresentation) {
 }
 
 export function sidebarGroups(presentation: SitePresentation = DEFAULT_PRESENTATION) {
-  const visible = visibleNavigation(presentation).map((entry) => navigationItem(entry));
+  const visible = [...visibleNavigation(presentation).map((entry) => navigationItem(entry)), MY_COLUMNS_ITEM];
   return NAV_GROUPS.map((title) => ({ title, items: visible.filter((item) => item.group === title) })).filter((group) => group.items.length > 0);
 }
 
@@ -67,7 +71,7 @@ export function mobileTabs(presentation: SitePresentation = DEFAULT_PRESENTATION
 
 export function moreGroups(presentation: SitePresentation = DEFAULT_PRESENTATION) {
   const tabs = new Set(mobileTabs(presentation).map((item) => item.to));
-  const visible = visibleNavigation(presentation).map((entry) => navigationItem(entry, "more")).filter((item) => !tabs.has(item.to));
+  const visible = [...visibleNavigation(presentation).map((entry) => navigationItem(entry, "more")).filter((item) => !tabs.has(item.to)), MY_COLUMNS_ITEM];
   return (["内容", "偏好", "关于"] as const).map((title) => ({ title, items: visible.filter((item) => item.moreGroup === title) })).filter((group) => group.items.length > 0 || group.title === "偏好");
 }
 

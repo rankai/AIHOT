@@ -1,3 +1,8 @@
+import {z} from 'zod';
+import {readPublicItemMedia} from '@aihot/backend/publication/items';
+import {AccountError} from '@aihot/backend/users/accounts';
+import {accountProblem} from '../user-handler.ts';
+import {mediaRouteOptions,sendContentImage,sendContentVideo} from './content-media.ts';
 // First-party site API (/api/site/*). Not public, not versioned, never called /api/v2.
 // Reads through the same public read layer as v1; no cookies are read or set.
 import { FEATURES } from "@aihot/industry/features";
@@ -82,6 +87,15 @@ export async function parseFilters(q: Record<string, string>): Promise<FilterPar
 }
 
 export function registerSite(app: FastifyInstance) {
+  const mediaHandler=(video:boolean):Handler=>async(req,reply)=>{
+    try {
+      const {id}=z.object({id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}).passthrough().parse(req.params);
+      const row=await readPublicItemMedia(id);if(!row)throw new AccountError(404,'not_found','媒体不存在');
+      return video?await sendContentVideo(req,reply,row):await sendContentImage(req,reply,row);
+    }catch(error){return accountProblem(error,req,reply);}
+  };
+  app.get('/api/site/items/:id/media/:index',mediaRouteOptions,mediaHandler(false));
+  app.get('/api/site/items/:id/video',mediaRouteOptions,mediaHandler(true));
   app.get("/api/site/meta", siteHandler(async (req, reply) => {
     return sendJsonWithEtag(req, reply, await siteMeta(), { etagPrefix: "meta", cacheControl: "public, max-age=60, s-maxage=60" });
   }));

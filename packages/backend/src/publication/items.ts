@@ -1,3 +1,4 @@
+import {contentPresentation} from '../content/presentation.ts';
 // Public read layer, item level. Every exit (site API, v1, RSS, MCP, sitemap) reads
 // items through these functions; visibility, release gate and body licences are applied here.
 import type { CategoryKey, ChannelKey } from "@aihot/contracts/taxonomy";
@@ -40,6 +41,9 @@ export interface ItemRow {
   /** Participation mode of the source now (editorial, hot_signal, isolated). */
   source_mode: string;
   source_icon: string | null;
+  source_fulltext?: boolean;
+  content_kind?: "unknown" | "text" | "image" | "video";
+  media_allowed?: boolean;
   media?: Array<Record<string, unknown>>;
   x_post: Record<string, any> | null;
   author: string | null;
@@ -57,7 +61,8 @@ export const ITEM_COLUMNS = sql`
   p.selected, p.eligible, p.channel, p.url, p.published_at, p.discovered_at, p.timeline_at, p.sort_at, p.first_party, p.visibility,
   p.body_mode, p.syndicate, p.indexable, p.visible_after, p.backfill, p.fact_id, p.story_id,
   s.id AS source_id, s.name AS source_name, s.kind AS source_kind, s.participation_mode AS source_mode, s.icon_url AS source_icon,
-  a.x_post, a.author, a.language, a.media,
+  a.x_post, a.author, a.language, a.media, a.content_kind, s.site_fulltext AS source_fulltext,
+  (${publicMediaCondition()}) AS media_allowed,
   st.public_id::text AS story_public_id, st.title AS story_title,
   CASE WHEN p.channel = 'x' THEN tr.body_text END AS zh_text, qt.text_zh AS quoted_zh`;
 
@@ -78,8 +83,8 @@ export const ITEM_FROM = sql`
   LEFT JOIN quote_translations qt ON p.channel = 'x' AND qt.tweet_id = substring(a.x_post->'quoted'->>'url' from '/status/([0-9]+)')`;
 
 /** Listed items: public, and a selected item only after its release gate. */
-export function listedCondition(now: Date) {
-  return sql`p.visibility = 'public' AND (NOT p.selected OR p.visible_after <= ${now})`;
+export function listedCondition(now?: Date) {
+  return sql`p.visibility = 'public' AND (NOT p.selected OR p.visible_after <= ${now??sql`now()`})`;
 }
 
 /** Selected set as shown on the home timeline, v1 selected mode and RSS. */
@@ -208,6 +213,8 @@ export function toFeedItemSummary(row: ItemRow): FeedItemSummary {
   const item = toItemSummary(row);
   return {
     video: item.video,
+    originalUrl: item.links.original,
+    content: contentPresentation(row.content_kind,row.media,`/api/site/items/${row.id}`,row.media_allowed===true),
     id: item.id, title: item.title, summary: item.summary, reason: item.reason,
     source: { name: item.source.name }, publishedAt: item.publishedAt, timelineAt: item.timelineAt,
     category: item.category, tags: item.tags, score: item.score, selected: item.selected, channel: item.channel,
@@ -223,4 +230,15 @@ export async function fetchItemsByIds(ids: string[], db: Db = sql): Promise<Map<
   if (ids.length === 0) return new Map();
   const rows = await db<ItemRow[]>`SELECT ${ITEM_COLUMNS} ${ITEM_FROM} WHERE p.article_id IN ${db(ids)}`;
   return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** Live media permission shared by feed projection and every new media request. */
+export function publicMediaCondition(now?:Date) {
+ return sql`${listedCondition(now)} AND s.participation_mode='editorial'
+  AND (p.channel='x' OR (p.body_mode='full' AND s.site_fulltext))
+  AND NOT EXISTS(SELECT 1 FROM editorial_overrides media_override WHERE media_override.article_id=p.article_id AND media_override.visibility IN ('withdrawn','summary-only'))`;
+}
+export async function readPublicItemMedia(id:string){
+ const [row]=await sql<{content_kind:unknown;media:unknown}[]>`SELECT a.content_kind,a.media ${ITEM_FROM} WHERE p.article_id=${id} AND ${publicMediaCondition()}`;
+ return row??null;
 }

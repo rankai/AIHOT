@@ -1,3 +1,5 @@
+import {AGENTKEY_SHARED_VERSION,agentKeySharedCompatible} from '../user-columns/agentkey-page.ts';
+import {sharedEnabled,sharedRecipe} from "../user-columns/shared-page.ts";
 import {videoDownloadCapability} from "./subscription-video-candidates.ts";
 import {videoDownloadSummaries} from "../providers/operations/read.ts";
 import {xCollectionIds,xCollectionSearchInput,agentKeyXOperations,xProviderVariants} from '../providers/agentkey/x-contract.ts';
@@ -311,7 +313,8 @@ export async function startPlatformSubscription(id:number,actor:string,key:unkno
   if(sub.operation_key!==execution.operationKey)throw new StaleOperationError("Subscription execution contract changed");
   const parameters=sub.platform==="hot-research"?hotResearchDayParameters(HotResearchOperationId.parse(sub.config.operationId),sub.config.parameters,new Date()):sub.config.parameters;
   const {sourceId:_sourceId,...runConfig}=sub.config;
-  const run=await createRun(tx,{actor,commandKey,provider:sub.provider,operationKey:sub.operation_key,contractVersion:1,subscriptionIds:[id],stepKey:execution.stepKey,input:{...(sub.provider==="agentkey"?{tool:agentKeyOperation(sub.config.operationId)!.route.tool,upstream:"TikHub"}:{}),commandIntent:intent,mode:"collection",platform:sub.platform,...runConfig,parameters,window:`subscription:${id}:${commandKey}`},limits:{...sub.limits,retries:3}});
+  const sharedAgentKey=actor==='schedule'&&sub.provider==='agentkey'&&sub.config.operationId==='XN3ULENA'&&await sharedEnabled(tx)&&agentKeySharedCompatible(parameters,sub.config.enrichDetails,sub.config.detailOperationId,sub.limits.details);
+  const run=await createRun(tx,{actor,commandKey,provider:sub.provider,operationKey:sub.operation_key,contractVersion:1,subscriptionIds:[id],stepKey:execution.stepKey,input:{...(sub.provider==="agentkey"?{tool:agentKeyOperation(sub.config.operationId)!.route.tool,upstream:"TikHub"}:{}),commandIntent:intent,mode:"collection",platform:sub.platform,...runConfig,parameters,...(sharedAgentKey?{sharedHomepageVersion:AGENTKEY_SHARED_VERSION,sharedIntervalMinutes:sub.interval_minutes,sharedLastSample:sub.progress?.sharedLastSample??null}:{}),...(actor==="schedule"&&sub.provider==="redfox"&&["QEQLCKD6","QSL2ZSXM","XN3ULENA"].includes(sub.config.operationId)&&await sharedEnabled(tx)&&sharedRecipe(parameters,sub.config.operationId)?{sharedHomepageVersion:1,sharedIntervalMinutes:sub.interval_minutes,sharedLastSample:sub.progress?.sharedLastSample??null}:{}),window:`subscription:${id}:${commandKey}`},limits:{...sub.limits,retries:sharedAgentKey?0:3}});
   await queueOperationStep(tx,run.id);return run;
 });}
 export async function schedulePlatformSubscriptions(){

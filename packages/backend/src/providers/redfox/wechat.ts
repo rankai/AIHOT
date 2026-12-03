@@ -2,7 +2,8 @@ import { z } from "zod";
 import { redfoxRequest,RedfoxResponseError } from "./client.ts";
 import type { PaidRequestOptions } from "../receipts.ts";
 import { wechatOperations,type WechatOperation } from "./wechat-contract.ts";
-import { normalizeUrl } from "../../lib/url.ts";
+import { wechatArticleUrl } from "../../lib/url.ts";
+export { wechatArticleUrl } from "../../lib/url.ts";
 const Text=z.string().nullable().optional();
 const WxId=z.string().regex(/^gh_[A-Za-z0-9]+$/).max(100);
 const Biz=z.string().min(1).max(500);
@@ -12,18 +13,6 @@ const List=z.object({list:z.array(z.unknown()).max(1000),total:z.union([z.number
 const Rank=z.object({accountId:Text,accountName:Text,userName:Text,nickname:Text,account_id:z.union([z.string().regex(/^\d+$/),z.number().int().safe()]).optional(),maxWork:z.unknown().optional(),minWork:z.unknown().optional()}).passthrough().refine(v=>!!(v.accountId||v.accountName||v.userName||v.nickname||v.account_id!==undefined),"Ranking row has no recognizable account fields");
 export interface WechatIdentity {wxId?:string;bizInfo?:string}
 export interface WechatResult {kind:"wechat_account"|"wechat_work"|"wechat_account_rank";itemKey:string;data:Record<string,unknown>}
-/** Accepted article URLs retain existing canonical URL identity; no short/long link conversion. */
-export function wechatArticleUrl(raw:unknown):{url:string;bizInfo?:string}|null {
-  if(typeof raw!=="string")return null;
-  try{
-    const u=new URL(raw);if(!["http:","https:"].includes(u.protocol)||u.hostname!=="mp.weixin.qq.com"||u.username||u.password||u.port)return null;
-    const url=normalizeUrl(raw)!;
-    if(/^\/s\/[A-Za-z0-9_-]+$/.test(u.pathname))return {url};
-    const biz=u.searchParams.get("__biz"),mid=u.searchParams.get("mid"),idx=u.searchParams.get("idx");
-    if(u.pathname!=="/s"||!biz||/\s/.test(biz)||!/^\d+$/.test(mid??"")||!/^\d+$/.test(idx??""))return null;
-    return {url,bizInfo:biz};
-  }catch{return null;}
-}
 function accountResult(operation:WechatOperation,raw:unknown,index:number):WechatResult {
   const record=Account.parse(raw);
   // Only the documented wide-account records identify stable account types.

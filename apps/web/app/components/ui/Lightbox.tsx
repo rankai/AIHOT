@@ -84,9 +84,9 @@ export function Lightbox({ images, index, onIndex, onClose, allowOriginalSize = 
             <button type="button" aria-pressed={!original} className={`rounded-full px-3 py-1.5 ${!original ? "bg-white/20" : ""}`} onClick={() => setOriginalSrc(null)}>适应屏幕</button>
             <button type="button" aria-pressed={original} className={`rounded-full px-3 py-1.5 ${original ? "bg-white/20" : ""}`} onClick={() => { setOriginalSrc(current.src); viewport.current?.focus({ preventScroll: true }); }}>原始大小</button>
           </div>
-        </> : current && (
-          <img key={current.src} src={current.src} decoding="async" alt={current.alt ?? ""} className="lightbox-img anim-zoom-in min-h-0 min-w-0 max-h-[calc(100dvh-5rem)] max-w-full rounded-control object-contain shadow-2xl" />
-        )}
+        </> : current && (failedSrc === current.src ? <p role="status" className="p-6 text-center text-[14px] text-white">图片暂不可用</p> : (
+          <img key={current.src} src={current.src} decoding="async" alt={current.alt ?? ""} onError={() => setFailedSrc(current.src)} className="lightbox-img anim-zoom-in min-h-0 min-w-0 max-h-[calc(100dvh-5rem)] max-w-full rounded-control object-contain shadow-2xl" />
+        ))}
         <button ref={closeButton} type="button" aria-label="关闭" onClick={onClose} className="absolute right-4 top-4 grid size-9 place-items-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20">
           <IconClose size={18} />
         </button>

@@ -6,7 +6,7 @@ export class AccountError extends Error {
   }
 }
 
-export async function accountRequest<T>(method: "POST" | "PATCH", path: string, body?: unknown, csrf?: string): Promise<T> {
+export async function accountRequest<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown, csrf?: string): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {

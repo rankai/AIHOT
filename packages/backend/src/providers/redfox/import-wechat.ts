@@ -1,6 +1,6 @@
 import {importSource} from "../../sources/subscriptions.ts";
 import {lockVideoParentSubscriptions,registerImportedVideo} from "../../sources/subscription-video.ts";
-import {videoMediaFromHtml} from "../../content/media.ts";
+import {collectedWechat} from "../../content/collected-work.ts";
 import {agentKeyWechatEvidence} from "../agentkey/wechat-evidence.ts";
 import {requireLiveResult} from "../../operations/result-retention.ts";
 import {applyAccountDetailOrigin} from "./account-detail-origin.ts";
@@ -14,9 +14,6 @@ import { audit } from "../../admin/auth.ts";
 import { bindSourceAccount } from "../../sources/account-bindings.ts";
 import { decideTimeline,upsertMaterial } from "../../content/materials.ts";
 import {mediaUrl} from "../../content/media.ts";
-import {wechatMedia} from "./video-media.ts";
-import { sanitizeBody } from "../../content/sanitize.ts";
-import { stripTags } from "../../lib/text.ts";
 import { queueProcessing } from "../../jobs/content.ts";
 import { StaleOperationError } from "../operations/store.ts";
 import { UnsupportedReplacement } from "../../sources/x-replacement.ts";
@@ -24,10 +21,6 @@ import { parseWechat,wechatArticleUrl,type WechatIdentity } from "./wechat.ts";
 import { WechatOperationId,wechatOperations } from "./wechat-contract.ts";
 
 const Input=z.object({sourceId:z.string().min(1).optional(),reason:z.string().trim().min(1).max(500),supplement:z.object({wxId:z.string().regex(/^gh_[A-Za-z0-9]+$/).max(100).optional(),bizInfo:z.string().min(1).max(500).optional(),url:z.url().optional(),evidence:z.string().trim().min(1).max(1000)}).strict().optional()}).strict();
-function published(raw:unknown):Date|null{
-  if(typeof raw!=="string"||!/(?:Z|[+-]\d{2}:?\d{2})$/.test(raw))return null;
-  const date=new Date(raw);return Number.isFinite(date.getTime())?date:null;
-}
 /** Local result import. Identity comes from the received record, never display names or supplier work IDs. */
 export async function importWechatResult(resultId:number,raw:unknown,actor:string,key:unknown,db?:Tx){
   const commandKey=z.string().regex(/^[A-Za-z0-9._:-]{8,160}$/).parse(key),input=Input.parse(raw);
@@ -92,13 +85,13 @@ export async function importWechatResult(resultId:number,raw:unknown,actor:strin
     if(account)for(const [idKind,idValue] of ids)await bindSourceAccount(tx,{platform:"wechat",idKind,idValue,sourceId,evidence:{kind:"result",reference:String(resultId)}});
     let articleId:string|null=null;
     if(!account){
-      const body=record.articleContent??record.content,publishTime=record.publishDate??record.publishTime??record.publicTime;
-      const discoveredAt=new Date(origin?.discoveredAt??sourceDiscoveredAt),publishedAt=published(publishTime);
+      const work=collectedWechat({provider:snapshot.provider,operationId:String(parsed.data.operationId),record,url:address!.url,title:String(parsed.data.title).slice(0,200)});
+      const publishTime=record.publishDate??record.publishTime??record.publicTime;
+      const discoveredAt=new Date(origin?.discoveredAt??sourceDiscoveredAt),publishedAt=work.publishedAt;
       const sourceCollection=snapshot.provider==='agentkey'&&snapshot.input.mode==='collection'&&snapshot.input.source?.id===sourceId;
       const backfill=sourceCollection&&!snapshot.input.source.cursor?.lastCheckedAt?'first-import':decideTimeline(publishedAt,discoveredAt).publishedAt?null:`${snapshot.provider}-import-unknown-time`;
       const confirmation=snapshot.provider==='agentkey'&&parsed.data.aliasConfirmed===true&&parsed.data.requestedUrl!==address!.url&&typeof parsed.data.requestedUrl==='string'&&!wechatArticleUrl(parsed.data.requestedUrl)?.bizInfo?{platform:'wechat' as const,requestedUrl:parsed.data.requestedUrl,responseUrl:parsed.data.requestedUrl,longUrl:address!.url,bizInfo:identity.bizInfo!,mid:String(record.mid),idx:String(record.idx),sourceId,evidence:{kind:'result' as const,reference:String(resultId)}}:undefined;
-      const hasVideo=snapshot.provider==="agentkey"?record._content_type==="video":parsed.data.operationId==="I3CIBRI2"&&!!mediaUrl(record.videoLink);
-      const material=await upsertMaterial({confirmedIdentity:confirmation,bodyUpdate:origin?"fill-missing":undefined,sourceId,url:address!.url,title:String(parsed.data.title).slice(0,200),author:typeof record.authorName==="string"?record.authorName:typeof record.author==="string"?record.author:null,bodyHtml:typeof body==="string"?sanitizeBody(body,address!.url):null,bodyText:typeof body==="string"?stripTags(sanitizeBody(body,address!.url)):null,bodyStatus:body?"ok":sourceCollection?"none":"pending",excerpt:typeof record.articleSummary==="string"?record.articleSummary:typeof record.summary==="string"?record.summary:null,publishedAt,discoveredAt,backfill,media:[...wechatMedia(record,hasVideo),...(typeof body==="string"?videoMediaFromHtml(body,address!.url):[])],via:"import",raw:{provider:snapshot.provider,resultId,publishTime:publishTime??null,supplement:input.supplement??null}},tx);
+      const material=await upsertMaterial({...work,confirmedIdentity:confirmation,bodyUpdate:origin?"fill-missing":undefined,sourceId,bodyStatus:work.bodyText?"ok":sourceCollection?"none":"pending",discoveredAt,backfill,via:"import",raw:{provider:snapshot.provider,resultId,publishTime:publishTime??null,supplement:input.supplement??null}},tx);
       articleId=material.articleId;if(material.created||material.revised)await queueProcessing(articleId,{db:tx});
     }
     await tx`UPDATE operation_results SET source_id=${sourceId},article_id=${articleId},provenance=provenance||${tx.json({wechatImport:{key:commandKey,intent}})} WHERE id=${resultId}`;

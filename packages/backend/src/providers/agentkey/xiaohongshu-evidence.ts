@@ -1,3 +1,4 @@
+import {AGENTKEY_SHARED_VERSION,validateSharedAgentKeyProof} from '../../user-columns/agentkey-page.ts';
 import type {Db} from '../../db.ts';
 import {stableJson} from '../../lib/ids.ts';
 import {logicalKeyFor} from '../receipts.ts';
@@ -13,8 +14,9 @@ export async function agentKeyXiaohongshuEvidence(db:Db,s:any):Promise<{parsed:X
  requireLiveResult(s);
  if(s.provider!=='agentkey'||!['xiaohongshu_work','xiaohongshu_account'].includes(s.kind)||s.contract_version!==1||s.input.platform!=='xiaohongshu'||s.input.upstream!=='TikHub'||s.input.origin!==undefined)throw new UnsupportedReplacement('Missing original Xiaohongshu run evidence');
  const base=agentKeyXiaohongshuOperations.find(o=>o.operationId===s.input.operationId),op=agentKeyXiaohongshuOperations.find(o=>o.operationId===s.data.operationId);
+ const privateColumn=s.operation_key==='user-columns.douyin'&&s.input.sharedHomepageVersion===AGENTKEY_SHARED_VERSION;
  const collection=s.input.mode==='collection',detail=collection&&op?.route===xiaohongshuDetailRoute&&base!==op;
- if(!base||!op||s.operation_key!==base.route.operationKey||s.input.tool!==base.route.tool||(!collection&&s.input.mode!=='query')||(collection&&!(xiaohongshuCollectionIds as readonly string[]).includes(base.operationId))||(!detail&&op!==base)||(detail&&(!['384C6W6B','XN3ULENA'].includes(base.operationId)||s.input.enrichDetails!==true||s.input.detailOperationId!=='KR1LPTBF'))||(!collection&&s.step_key!==op.route.stepKey))throw new UnsupportedReplacement('Unsupported Xiaohongshu run/step combination');
+ if(!base||!op||(!privateColumn&&s.operation_key!==base.route.operationKey)||s.input.tool!==base.route.tool||(!collection&&s.input.mode!=='query')||(collection&&!(xiaohongshuCollectionIds as readonly string[]).includes(base.operationId))||(!detail&&op!==base)||(detail&&(!['384C6W6B','XN3ULENA'].includes(base.operationId)||s.input.enrichDetails!==true||s.input.detailOperationId!=='KR1LPTBF'))||(!collection&&s.step_key!==op.route.stepKey))throw new UnsupportedReplacement('Unsupported Xiaohongshu run/step combination');
  const route=op.route,service=collection?'agentkey.collect':'agentkey.query';
  const [summary]=await db`SELECT * FROM operation_results WHERE id=${Number(s.data.querySummaryId)||0} AND run_id=${s.run_id} AND step_version=${s.step_version} AND receipt_id=${s.receipt_id} AND kind='query_summary' AND item_key='query_summary'`;
  requireLiveResult(summary,'query_summary');
@@ -22,7 +24,8 @@ export async function agentKeyXiaohongshuEvidence(db:Db,s:any):Promise<{parsed:X
  const query=op.schema.parse(summary.data.query);
  if(!detail&&stableJson(query)!==stableJson(base.schema.parse(s.input.parameters)))throw new UnsupportedReplacement('Summary differs from frozen query');
  const logicalKey=logicalKeyFor({service,purpose:route.operationKey,model:route.tool,identity:{runId:s.run_id,stepVersion:s.step_version,endpoint:s.receipt_request?.endpoint,contractVersion:1,tool:route.tool,params:query}});
- if(s.receipt_logical_key!==logicalKey||s.receipt_service!==service||s.receipt_purpose!==route.operationKey||s.receipt_subject!==`operation:${s.run_id}`||s.receipt_request?.tool!==route.tool||stableJson(s.receipt_request?.params)!==stableJson(query))throw new UnsupportedReplacement('Receipt does not prove original Xiaohongshu query');
+ if(s.input.sharedHomepageVersion===AGENTKEY_SHARED_VERSION){if(s.limits.details!==1)throw new UnsupportedReplacement('Shared detail limit differs from frozen recipe');await validateSharedAgentKeyProof(db,s.input,s.receipt_id,route,query);}
+ else if(s.receipt_logical_key!==logicalKey||s.receipt_service!==service||s.receipt_purpose!==route.operationKey||s.receipt_subject!==`operation:${s.run_id}`||s.receipt_request?.tool!==route.tool||stableJson(s.receipt_request?.params)!==stableJson(query))throw new UnsupportedReplacement('Receipt does not prove original Xiaohongshu query');
  const page=parseAgentKeyXiaohongshu(s.receipt_response,route,query),parsed=page.candidates.find(c=>c.itemKey===s.item_key);
  const projection=(data:Record<string,unknown>)=>({...data,querySummaryId:undefined,pendingReason:undefined,importable:undefined,missing:undefined});
  if(!parsed||parsed.kind!==s.kind||stableJson(projection(s.data))!==stableJson(projection(parsed.data))||summary.data.count!==page.summary.count)throw new UnsupportedReplacement('Xiaohongshu result differs from received response');

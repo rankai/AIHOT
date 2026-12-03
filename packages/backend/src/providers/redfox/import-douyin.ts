@@ -9,7 +9,7 @@ import {collectedDetailContext} from "./collection-detail.ts";
 import {applyWorkDetailOrigin} from "./work-detail-origin.ts";
 import {workDetailOrigin} from "./work-detail-origin.ts";
 import {redfoxDouyinHasVideo,agentKeyDouyinV4HasVideo} from "./video-media.ts";
-import {confirmedVideoMedia} from "../../content/media.ts";
+import {collectedDouyin} from "../../content/collected-work.ts";
 import { collectionDiscoveredAt } from "./collection-page-proof.ts";
 import { z } from "zod";
 import { sql,type Tx } from "../../db.ts";
@@ -17,7 +17,7 @@ import { sha256,stableJson } from "../../lib/ids.ts";
 import { douyinVideoId,normalizeUrl } from "../../lib/url.ts";
 import { audit } from "../../admin/auth.ts";
 import { bindSourceAccount } from "../../sources/account-bindings.ts";
-import { decideTimeline,upsertMaterial,type MediaItem } from "../../content/materials.ts";
+import { decideTimeline,upsertMaterial } from "../../content/materials.ts";
 import { queueProcessing } from "../../jobs/content.ts";
 import { StaleOperationError } from "../operations/store.ts";
 import { UnsupportedReplacement } from "../../sources/x-replacement.ts";
@@ -25,17 +25,6 @@ import { parseDouyin,type DouyinIdentity } from "./douyin.ts";
 import { DouyinOperationId,douyinOperations } from "./douyin-contract.ts";
 const Identifier=z.string().min(1).max(500);
 const Input=z.object({sourceId:z.string().min(1).optional(),reason:z.string().trim().min(1).max(500),supplement:z.object({uid:Identifier.optional(),secUserId:Identifier.optional(),url:z.url().optional(),evidence:z.string().trim().min(1).max(1000)}).strict().optional()}).strict();
-function media(record:Record<string,unknown>):MediaItem[]{
-  const valid=(v:unknown):v is string=>{if(typeof v!=="string")return false;try{const u=new URL(v);return ["http:","https:"].includes(u.protocol)&&!u.username&&!u.password;}catch{return false;}};
-  return [...new Set([...(Array.isArray(record.imageUrlList)?record.imageUrlList:[]),record.coverUrl,record.cover_url].filter(valid))].map(url=>({kind:"image",url}));
-}
-function publicationTime(operation:string,record:Record<string,unknown>):Date|null{
-  if(["WD6UT8DQ","0ZB9S2FW"].includes(operation)&&typeof record.create_time==="number"){
-    const date=new Date(record.create_time);return Number.isFinite(date.getTime())?date:null;
-  }
-  const raw=record.publishTime;if(typeof raw!=="string"||!z.iso.datetime({offset:true}).safeParse(raw).success)return null;
-  const date=new Date(raw);return Number.isFinite(date.getTime())?date:null;
-}
 export async function importDouyinResult(resultId:number,raw:unknown,actor:string,key:unknown,db?:Tx){
   const commandKey=z.string().regex(/^[A-Za-z0-9._:-]{8,160}$/).parse(key),input=Input.parse(raw);
   const execute=async(tx:Tx)=>{
@@ -90,10 +79,10 @@ export async function importDouyinResult(resultId:number,raw:unknown,actor:strin
     if(account)for(const [idKind,idValue] of ids)await bindSourceAccount(tx,{platform:"douyin",idKind,idValue,sourceId,evidence:{kind:"result",reference:String(resultId)}});
     let articleId:string|null=null;
     if(!account){
-      const body=record.content??record.aweme_desc??(snapshot.provider==="agentkey"?record.desc:undefined),publishedAt=snapshot.provider==="agentkey"?(typeof parsed.data.publishedAt==="string"?new Date(parsed.data.publishedAt):null):publicationTime(operationId,record),discoveredAt=new Date(origin?.discoveredAt??sourceDiscoveredAt);
-      const backfill=decideTimeline(publishedAt,discoveredAt).publishedAt?null:`${snapshot.provider}-import-unknown-time`;
-      const author=record.authorName??record.accountName??record.user_nickname??record.userName;
-      const material=await upsertMaterial({bodyUpdate:origin?"fill-missing":undefined,sourceId,url:url!,identityKey:`douyin:aweme_id:${nativeId}`,title:String(parsed.data.title),author:typeof author==="string"?author:null,bodyText:typeof body==="string"?body:null,bodyStatus:body?"ok":"pending",publishedAt,discoveredAt,backfill,media:hasVideo?confirmedVideoMedia(media(record)):media(record),via:"import",raw:{provider:snapshot.provider,resultId,publishTime:record.publishTime??record.create_time??null,supplement:input.supplement??null}},tx);
+      const work=collectedDouyin({provider:snapshot.provider,operationId,record,url:url!,title:String(parsed.data.title),hasVideo,publishedAt:parsed.data.publishedAt});
+      const discoveredAt=new Date(origin?.discoveredAt??sourceDiscoveredAt);
+      const backfill=decideTimeline(work.publishedAt,discoveredAt).publishedAt?null:`${snapshot.provider}-import-unknown-time`;
+      const material=await upsertMaterial({...work,bodyUpdate:origin?"fill-missing":undefined,sourceId,bodyStatus:work.bodyText?"ok":"pending",discoveredAt,backfill,via:"import",raw:{provider:snapshot.provider,resultId,publishTime:record.publishTime??record.create_time??null,supplement:input.supplement??null}},tx);
       articleId=material.articleId;if(material.created||material.revised)await queueProcessing(articleId,{db:tx});
     }
     await tx`UPDATE operation_results SET source_id=${sourceId},article_id=${articleId},provenance=provenance||${tx.json({douyinImport:{key:commandKey,intent}})} WHERE id=${resultId}`;

@@ -291,3 +291,16 @@ export function guardedLookup(hostname: string, options: { all?: boolean; family
     (err: NodeJS.ErrnoException) => callback(err, opts.all ? [] : "", 0),
   );
 }
+
+/** Accepted article URLs retain existing canonical URL identity; no short/long link conversion. */
+export function wechatArticleUrl(raw:unknown):{url:string;bizInfo?:string}|null {
+  if(typeof raw!=="string")return null;
+  try{
+    const u=new URL(raw);if(!["http:","https:"].includes(u.protocol)||u.hostname!=="mp.weixin.qq.com"||u.username||u.password||u.port)return null;
+    const url=normalizeUrl(raw)!;
+    if(/^\/s\/[A-Za-z0-9_-]+$/.test(u.pathname))return {url};
+    const biz=u.searchParams.get("__biz"),mid=u.searchParams.get("mid"),idx=u.searchParams.get("idx");
+    if(u.pathname!=="/s"||!biz||/\s/.test(biz)||!/^\d+$/.test(mid??"")||!/^\d+$/.test(idx??""))return null;
+    return {url,bizInfo:biz};
+  }catch{return null;}
+}
