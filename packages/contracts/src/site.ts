@@ -25,6 +25,13 @@ export interface MediaView {
   srcSet?: string;
 }
 
+/** Authorized, first-party media capabilities; legacy MediaView.url never implies playback. */
+export interface ContentPresentation {
+  kind: "unknown" | "text" | "image" | "video";
+  images: MediaView[];
+  video: { poster: string | null; posterSrcSet?: string; playbackUrl: string | null } | null;
+}
+
 export interface XPostView {
   authorName: string;
   handle: string;
@@ -72,6 +79,8 @@ export interface ItemSummary {
 
 /** The fields rendered by a site feed card; full original text lives in the item detail. */
 export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "summary" | "reason" | "publishedAt" | "timelineAt" | "category" | "tags" | "score" | "selected" | "channel" | "video"> {
+  content: ContentPresentation;
+  originalUrl: string;
   source: Pick<SourceRef, "name">;
   x: (Pick<XPostView, "authorName" | "handle" | "avatarUrl" | "avatarSrcSet" | "media"> & {
     quoted: Omit<NonNullable<XPostView["quoted"]>, "url"> | null;

@@ -9,9 +9,9 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { rolldown } from "rolldown";
-import type { FeedItemSummary, PoolResponse, SiteItemDetail } from "@aihot/contracts/site";
+import type { ContentPresentation, FeedItemSummary, MediaView, PoolResponse, SiteItemDetail } from "@aihot/contracts/site";
 
-const news: FeedItemSummary = { id: "news-video", title: "模型演示视频", summary: "公开视频摘要", reason: null, publishedAt: "2026-10-24T02:00:00Z", timelineAt: "2026-10-24T02:00:00Z", category: "paper", tags: ["演示"], score: null, selected: false, channel: "news", source: { name: "示例来源" }, x: null, video: { poster: "/licensed-poster.jpg" } };
+const news: FeedItemSummary = { id: "news-video", title: "模型演示视频", summary: "公开视频摘要", reason: null, publishedAt: "2026-10-24T02:00:00Z", timelineAt: "2026-10-24T02:00:00Z", category: "paper", tags: ["演示"], score: null, selected: false, channel: "news", source: { name: "示例来源" }, x: null, video: { poster: "/licensed-poster.jpg" }, originalUrl: "https://example.test/watch", content: { kind: "unknown", images: [], video: null } };
 const result: PoolResponse = { filters: { channel: "all", category: "paper", tag: null, q: "演示", tab: "relevance", videosOnly: true }, items: [news], page: 667, pageSize: 3, pageCount: 667, total: 2000, todayCount: 1, freshness: "2026-10-24T02:00:00Z", generatedAt: "2026-10-24T02:00:00Z" };
 
 test("shared video list preserves scoped search/pagination and renders stills without duplicate X media", async () => {
@@ -36,6 +36,19 @@ test("shared video list preserves scoped search/pagination and renders stills wi
     assert(card.includes('src="/licensed-poster.jpg"')); assert(card.includes('href="/items/news-video"')); assert(card.includes('href="/videos?category=paper"')); assert(!/<video\b/.test(card));
     const noPoster = render(createElement(FeedItem, { item: { ...news, video: { poster: null } } }));
     assert(noPoster.includes("视频 · 原站观看")); assert(!noPoster.includes("视频封面"));
+    const image = (i: number): MediaView => ({ kind: "image", url: `/thumbnail-${i}.jpg`, fullUrl: `/full-${i}.jpg`, width: null, height: null, poster: null, alt: `示例图 ${i}` });
+    const renderContent = (content: ContentPresentation) => render(createElement(FeedItem, { item: { ...news, content } }));
+    const article = renderContent({ kind: "text", images: [image(1), image(2)], video: null });
+    assert(article.includes('src="/thumbnail-1.jpg"'));
+    assert(!article.includes("/thumbnail-2.jpg") && !article.includes("/licensed-poster.jpg") && !article.includes("</svg>视频"));
+    const gallery = renderContent({ kind: "image", images: [1, 2, 3, 4, 5].map(image), video: null });
+    assert(gallery.includes('aria-label="查看图片 4 / 5：示例图 4"') && gallery.includes('loading="lazy"'));
+    assert(!gallery.includes("/thumbnail-5.jpg") && !gallery.includes("/full-1.jpg"));
+    const confirmed = renderContent({ kind: "video", images: [], video: { poster: "/trusted-poster.jpg", playbackUrl: "/api/site/items/news-video/video" } });
+    assert(confirmed.includes('aria-label="播放视频：模型演示视频"') && confirmed.includes('src="/trusted-poster.jpg"'));
+    assert(!/<video\b/.test(confirmed) && !confirmed.includes("/api/site/items/news-video/video"));
+    const unavailable = renderContent({ kind: "video", images: [], video: { poster: null, playbackUrl: null } });
+    assert(unavailable.includes('href="https://example.test/watch"') && unavailable.includes("去原站观看视频") && !/<video\b/.test(unavailable));
     const x: FeedItemSummary = { ...news, id: "x-video", channel: "x", x: { authorName: "示例作者", handle: "author", avatarUrl: null, media: [{ kind: "video", url: "/legacy-x-poster.jpg", poster: "/legacy-x-poster.jpg", width: 200, height: 100, alt: null }], quoted: null } };
     const xCard = render(createElement(FeedItem, { item: x }));
     assert.equal((xCard.match(/src="\/legacy-x-poster.jpg"/g) ?? []).length, 1); assert(!xCard.includes("licensed-poster"));

@@ -1,7 +1,7 @@
 import {importSource} from "../../sources/subscriptions.ts";
 import {lockVideoParentSubscriptions,registerImportedVideo} from "../../sources/subscription-video.ts";
 import {redfoxXiaohongshuHasVideo} from "./video-media.ts";
-import {confirmedVideoMedia} from "../../content/media.ts";
+import {collectedXiaohongshu} from "../../content/collected-work.ts";
 import {agentKeyXiaohongshuEvidence,xiaohongshuResultSnapshot} from "../agentkey/xiaohongshu-evidence.ts";
 import {requireLiveResult} from "../../operations/result-retention.ts";
 import {applyAccountDetailOrigin} from "./account-detail-origin.ts";
@@ -14,7 +14,7 @@ import { sha256,stableJson } from "../../lib/ids.ts";
 import { xiaohongshuNoteId,normalizeUrl } from "../../lib/url.ts";
 import { audit } from "../../admin/auth.ts";
 import { bindSourceAccount } from "../../sources/account-bindings.ts";
-import { decideTimeline,upsertMaterial,type MediaItem } from "../../content/materials.ts";
+import { decideTimeline,upsertMaterial } from "../../content/materials.ts";
 import { queueProcessing } from "../../jobs/content.ts";
 import { StaleOperationError } from "../operations/store.ts";
 import { UnsupportedReplacement } from "../../sources/x-replacement.ts";
@@ -23,24 +23,12 @@ import { XiaohongshuOperationId,xiaohongshuOperations } from "./xiaohongshu-cont
 interface XiaohongshuIdentity { userId?:string }
 const Identifier=z.string().min(1).max(500);
 const Input=z.object({sourceId:z.string().min(1).optional(),reason:z.string().trim().min(1).max(500),supplement:z.object({userId:Identifier.optional(),url:z.url().optional(),evidence:z.string().trim().min(1).max(1000)}).strict().optional()}).strict();
-function media(record:Record<string,unknown>):MediaItem[]{
-  const result:MediaItem[]=[];
-  for(const raw of [record.coverUrl,record.cover,record.thumbnail]){
-    if(typeof raw!=="string")continue;
-    try{const u=new URL(raw);if(["http:","https:"].includes(u.protocol)&&!u.username&&!u.password&&!result.some(m=>m.url===raw))result.push({kind:"image",url:raw});}catch{/* Invalid media is not fetched. */}
-  }
-  return result;
-}
-function publicationTime(record:Record<string,unknown>):Date|null{
-  const raw=record.workPublishTime??record.publicTime??record.createTime??record.gmtCreate;
-  if(typeof raw!=="string"||!z.iso.datetime({offset:true}).safeParse(raw).success)return null;
-  const date=new Date(raw);return Number.isFinite(date.getTime())?date:null;
-}
 export async function importXiaohongshuResult(resultId:number,raw:unknown,actor:string,key:unknown,db?:Tx){
   const commandKey=z.string().regex(/^[A-Za-z0-9._:-]{8,160}$/).parse(key),input=Input.parse(raw);
   const execute=async(tx:Tx)=>{
     const snapshot=await xiaohongshuResultSnapshot(tx,resultId);
     if(!snapshot)return null;
+    if(snapshot.operation_key==='user-columns.douyin')throw new UnsupportedReplacement('Private column results cannot be imported into public sources');
     await lockVideoParentSubscriptions(tx,resultId);
     const {parsed,origin,sourceDiscoveredAt}=snapshot.provider==="agentkey"?await agentKeyXiaohongshuEvidence(tx,snapshot):await redfoxEvidence(tx,snapshot);
     const account=parsed.kind==="xiaohongshu_account",record=parsed.data.record as Record<string,unknown>,received=parsed.data.identity as XiaohongshuIdentity,identity:XiaohongshuIdentity={...received};
@@ -89,10 +77,10 @@ export async function importXiaohongshuResult(resultId:number,raw:unknown,actor:
     if(account)for(const [idKind,idValue] of ids)await bindSourceAccount(tx,{platform:"xiaohongshu",idKind,idValue,sourceId,evidence:{kind:"result",reference:String(resultId)}});
     let articleId:string|null=null;
     if(!account){
-      const body=record.workDesc??record.desc??(snapshot.provider==="agentkey"?record.description:undefined),publishedAt=snapshot.provider==="agentkey"?null:publicationTime(record),discoveredAt=new Date(origin?.discoveredAt??sourceDiscoveredAt);
-      const backfill=decideTimeline(publishedAt,discoveredAt).publishedAt?null:`${snapshot.provider}-import-unknown-time`;
-      const author=record.authorName??record.accountNickname??record.authorNickname??record.userName;
-      const material=await upsertMaterial({bodyUpdate:origin?"fill-missing":undefined,sourceId,url:url!,identityKey:`xiaohongshu:noteId:${nativeId}`,title:String(parsed.data.title),author:typeof author==="string"?author:null,bodyText:typeof body==="string"?body:null,bodyStatus:body?"ok":"pending",publishedAt,discoveredAt,backfill,media:((snapshot.provider==="agentkey"?record.workType==="video":redfoxXiaohongshuHasVideo(String(parsed.data.operationId),record))?confirmedVideoMedia(media(record)):media(record)),via:"import",raw:{provider:snapshot.provider,resultId,publishTime:record.workPublishTime??record.publicTime??record.createTime??record.gmtCreate??null,role:parsed.data.role??null,supplement:input.supplement??null}},tx);
+      const work=collectedXiaohongshu({provider:snapshot.provider,operationId:String(parsed.data.operationId),record,url:url!,title:String(parsed.data.title)});
+      const discoveredAt=new Date(origin?.discoveredAt??sourceDiscoveredAt);
+      const backfill=decideTimeline(work.publishedAt,discoveredAt).publishedAt?null:`${snapshot.provider}-import-unknown-time`;
+      const material=await upsertMaterial({...work,bodyUpdate:origin?"fill-missing":undefined,sourceId,bodyStatus:work.bodyText?"ok":"pending",discoveredAt,backfill,via:"import",raw:{provider:snapshot.provider,resultId,publishTime:record.workPublishTime??record.publicTime??record.createTime??record.gmtCreate??null,role:parsed.data.role??null,supplement:input.supplement??null}},tx);
       articleId=material.articleId;if(material.created||material.revised)await queueProcessing(articleId,{db:tx});
     }
     await tx`UPDATE operation_results SET source_id=${sourceId},article_id=${articleId},provenance=provenance||${tx.json({xiaohongshuImport:{key:commandKey,intent}})} WHERE id=${resultId}`;

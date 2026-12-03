@@ -79,3 +79,10 @@ test("body video facts exclude the sanitizer's promotions and whole-subtree remo
   ]) assert.deepEqual(videoMediaFromHtml(html, "https://example.com"), [], html);
   assert.deepEqual(videoMediaFromHtml(`<p>Article</p>${clip}<div class="promo-box">Advertisement</div>`, "https://example.com"), confirmedVideoMedia());
 });
+
+test("image roles enrich legacy media without demoting known body images",()=>{
+ const image={kind:"image" as const,url:"https://example.com/same"};
+ assert.deepEqual(mergeMedia([image],[{...image,role:"cover"}]),[{...image,role:"cover"}]);
+ assert.deepEqual(mergeMedia([{...image,role:"content"}],[{...image,role:"cover"}]),[{...image,role:"content"}]);
+ assert.deepEqual(mergeMedia([{...image,role:"cover"}],[{...image,role:"content"}]),[{...image,role:"content"}]);
+});

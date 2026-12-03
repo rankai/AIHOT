@@ -77,18 +77,19 @@ export async function guardedDownload(input:string,file:string,opts:Pick<Guarded
   const response=await request(input,{...opts,route:"egress"},file);
   return {status:response.status,url:response.url,headers:response.headers,transferredBytes:response.transferredBytes??0};
 }
-async function request(input:string,opts:GuardedFetchOptions,file?:string):Promise<GuardedResponse> {
+async function openResponse(input:string,opts:GuardedFetchOptions,externalSignal?:AbortSignal) {
   // One budget includes DNS, every redirect and the body. Restarting it at each hop allowed a
   // nominal 20 s image request to occupy the API for minutes.
-  const signal = AbortSignal.timeout(opts.timeoutMs ?? 20_000);
+  const deadline = AbortSignal.timeout(opts.timeoutMs ?? 20_000);
+  const signal = externalSignal ? AbortSignal.any([deadline,externalSignal]) : deadline;
   const route = opts.route ?? "egress";
   const check = (target: string) => withinDeadline(
     assertPublicUrl(target, config.allowPrivateNetworkFetch, proxied(new URL(target), route)), signal,
   );
   let url = await check(input);
   const maxRedirects = opts.maxRedirects ?? 5;
-  const maxBytes = opts.maxBytes ?? 8 * 1024 * 1024;
   for (let hop = 0; ; hop++) {
+    if (url.username || url.password) throw new Error('Credential URLs are not supported');
     const res = await undiciFetch(url, {
       method: opts.method ?? "GET",
       headers: { "user-agent": DEFAULT_UA, "accept-language": "zh-CN,zh;q=0.9,en;q=0.8", ...(opts.headers ?? {}) },
@@ -104,38 +105,43 @@ async function request(input:string,opts:GuardedFetchOptions,file?:string):Promi
       url = await check(new URL(res.headers.get("location")!, url).toString());
       continue;
     }
-    if(file) {
-      if(res.status!==200 || !res.body){await res.body?.cancel();throw new Error(`Image download HTTP ${res.status}`);}
-      const declared=res.headers.get("content-length");
-      // A size header can reject early, never grant permission to exceed the streaming cap.
-      if(declared && /^\d+$/.test(declared) && Number(declared)>maxBytes){await res.body.cancel();throw new DownloadError("too_large",0,"Downloaded image exceeds local size limit");}
-      let bytes=0;
-      try {
-        await pipeline(Readable.fromWeb(res.body as never),new Transform({transform(chunk:Buffer,_encoding,done){bytes+=chunk.length;if(bytes>maxBytes)return done(new DownloadError("too_large",bytes,"Downloaded image exceeds local size limit"));done(null,chunk);}}),createWriteStream(file,{flags:"wx",mode:0o600}),{signal});
-      } catch(error) {
-        if(error instanceof DownloadError || ["ENOSPC","EACCES","EROFS","EEXIST"].includes((error as NodeJS.ErrnoException)?.code??""))throw error;
-        throw new DownloadError("unavailable",bytes,"Media download was incomplete or unavailable");
-      }
-      return {status:res.status,url:url.toString(),headers:res.headers as unknown as Headers,body:Buffer.alloc(0),transferredBytes:bytes,text:()=>""};
-    }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    if (res.body) {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        size += chunk.byteLength;
-        if (size > maxBytes) throw new Error(`Response too large from ${url.hostname}`);
-        chunks.push(Buffer.from(chunk));
-      }
-    }
-    const body = Buffer.concat(chunks);
-    return {
-      status: res.status,
-      url: url.toString(),
-      headers: res.headers as unknown as Headers,
-      body,
-      text: () => decodeBody(body, res.headers.get("content-type")),
-    };
+    return {res,url,signal};
   }
+}
+async function request(input:string,opts:GuardedFetchOptions,file?:string):Promise<GuardedResponse> {
+  const {res,url,signal}=await openResponse(input,opts);
+  const maxBytes=opts.maxBytes??8*1024*1024;
+  if(file) {
+    if(res.status!==200 || !res.body){await res.body?.cancel();throw new Error(`Image download HTTP ${res.status}`);}
+    const declared=res.headers.get("content-length");
+    // A size header can reject early, never grant permission to exceed the streaming cap.
+    if(declared && /^\d+$/.test(declared) && Number(declared)>maxBytes){await res.body.cancel();throw new DownloadError("too_large",0,"Downloaded image exceeds local size limit");}
+    let bytes=0;
+    try {
+      await pipeline(Readable.fromWeb(res.body as never),new Transform({transform(chunk:Buffer,_encoding,done){bytes+=chunk.length;if(bytes>maxBytes)return done(new DownloadError("too_large",bytes,"Downloaded image exceeds local size limit"));done(null,chunk);}}),createWriteStream(file,{flags:"wx",mode:0o600}),{signal});
+    } catch(error) {
+      if(error instanceof DownloadError || ["ENOSPC","EACCES","EROFS","EEXIST"].includes((error as NodeJS.ErrnoException)?.code??""))throw error;
+      throw new DownloadError("unavailable",bytes,"Media download was incomplete or unavailable");
+    }
+    return {status:res.status,url:url.toString(),headers:res.headers as unknown as Headers,body:Buffer.alloc(0),transferredBytes:bytes,text:()=>""};
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  if (res.body) {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > maxBytes) throw new Error(`Response too large from ${url.hostname}`);
+      chunks.push(Buffer.from(chunk));
+    }
+  }
+  const body = Buffer.concat(chunks);
+  return {
+    status: res.status,
+    url: url.toString(),
+    headers: res.headers as unknown as Headers,
+    body,
+    text: () => decodeBody(body, res.headers.get("content-type")),
+  };
 }
 
 /** DNS lookup cannot be cancelled, but a timed-out lookup must never continue into a fetch. */
@@ -168,4 +174,21 @@ function decodeBody(body: Buffer, contentType: string | null): string {
   // A character lost on the way reads as one U+FFFD however many of its bytes were garbled (some
   // feeds send two or three for one character), so text cut to a length keeps the same cut.
   return text.replace(/\uFFFD+/g, "\uFFFD");
+}
+
+/** Bounded live media stream using exactly the buffered/download URL, DNS and redirect guards. */
+export async function guardedStream(input:string,opts:{method:'GET'|'HEAD';headers?:Record<string,string>;signal?:AbortSignal;maxBytes?:number;timeoutMs?:number}) {
+ const controller=new AbortController();
+ const signal=opts.signal?AbortSignal.any([opts.signal,controller.signal]):controller.signal;
+ const maxBytes=opts.maxBytes??128*1024*1024;
+ const {res,signal:deadline}=await openResponse(input,{method:opts.method,headers:opts.headers,maxBytes,timeoutMs:opts.timeoutMs??120_000},signal);
+ const cancel=()=>{controller.abort();if(res.body&&!res.body.locked)void res.body.cancel().catch(()=>{});};
+ const length=res.headers.get('content-length');
+ if(length&&(!/^\d+$/.test(length)||Number(length)>maxBytes)){cancel();throw new DownloadError('too_large',0,'Media exceeds local size limit');}
+ if(opts.method==='HEAD'||!res.body)return {status:res.status,headers:res.headers as unknown as Headers,body:null,cancel};
+ const body=Readable.from((async function*(){let bytes=0;try{
+  for await(const chunk of res.body as unknown as AsyncIterable<Uint8Array>){deadline.throwIfAborted();bytes+=chunk.byteLength;if(bytes>maxBytes)throw new DownloadError('too_large',bytes,'Media exceeds local size limit');yield Buffer.from(chunk);}
+ }finally{cancel();}})());
+ body.once('close',cancel);
+ return {status:res.status,headers:res.headers as unknown as Headers,body,cancel};
 }

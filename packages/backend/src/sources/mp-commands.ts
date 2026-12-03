@@ -1,3 +1,4 @@
+import {sharedEnabled,sharedRecipe} from '../user-columns/shared-page.ts';
 import { sql } from "../db.ts";
 import { stableJson } from "../lib/ids.ts";
 import { createRun,StaleOperationError,type RunRow } from "../providers/operations/store.ts";
@@ -17,9 +18,11 @@ export async function createRedfoxMpCollection(sourceId:string,command:{actor:st
     const bad=check!.checks.filter(c=>c.key!=="credentials"&&["unsupported","unavailable"].includes(c.conclusion));
     if(bad.length)throw new UnsupportedReplacement(bad.map(c=>c.evidence).join("; "));
     const now=Date.now();
+    const parameters={...check!.mapping.parameters,offset:0,sortType:'2'};
+    const shared=command.reason==='schedule'&&!command.force&&!command.preview&&sub.config.redfoxLibrary==='wide'&&await sharedEnabled(tx)&&sharedRecipe(parameters,'8IQD0BJC');
     const run=await createRun(tx,{actor:command.actor,commandKey:command.key,provider:"redfox",operationKey:"redfox.wechat.collection",contractVersion:1,
       subscriptionIds:command.preview?[]:[sub.id],...(command.force&&!command.preview&&command.reason==="manual"?{forceSourceId:sourceId}:{}),stepKey:"redfox.wechat.page",
-      input:{commandIntent:intent,mode:command.preview?"preview":"collection",source:{id:sourceId,config:sub.config,cursor:sub.progress,interval_minutes:sub.interval_minutes},mapping:check!.mapping,library:sub.config.redfoxLibrary,
+      input:{...(shared?{operationId:'8IQD0BJC',parameters,sharedHomepageVersion:1,sharedIntervalMinutes:sub.interval_minutes,sharedLastSample:sub.progress?.sharedLastSample??null}:{}),commandIntent:intent,mode:command.preview?"preview":"collection",source:{id:sourceId,config:sub.config,cursor:sub.progress,interval_minutes:sub.interval_minutes},mapping:check!.mapping,library:sub.config.redfoxLibrary,
         window:`${command.reason==="schedule"?"s":"m"}:${Math.floor(now/600_000)}`,startedAt:new Date(now).toISOString()},limits:{steps:12,items:8,details:8,retries:3}});
     await queueOperationStep(tx,run.id);return run;
   });

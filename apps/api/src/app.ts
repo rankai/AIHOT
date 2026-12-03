@@ -1,3 +1,4 @@
+import {registerAccountColumns} from "./routes/account-columns.ts";
 import { registerUserAssistant } from "./routes/user-assistant.ts";
 import { FEATURES } from "@aihot/industry/features";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -79,6 +80,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   registerOg(app);
   registerAdminAuth(app);
   registerAccount(app);
+  registerAccountColumns(app);
   registerAdminUsers(app);
   registerUserTools(app);
   registerUserAssistant(app);

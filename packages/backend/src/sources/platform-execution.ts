@@ -1,3 +1,4 @@
+import {querySharedHomepage} from "../user-columns/shared-page.ts";
 import {importManualWorkResult} from "../providers/redfox/import-manual-work.ts";
 import {selectedCollectionDetail,applyCollectedDetail} from "../providers/redfox/collection-detail.ts";
 import {stableJson} from "../lib/ids.ts";
@@ -102,7 +103,7 @@ function pageFacts(data:unknown):Record<string,unknown>{
   return out;
 }
 async function advance(tx:Tx,e:Execution,run:RunRow,p:Progress,step:string|null){
-  if(!step){const sub=run.input.members[0]!;await tx`UPDATE collection_subscriptions SET progress=${tx.json({lastPage:p.page,items:p.itemsRead??0,pages:p.pagesRead??0,details:p.detailsRead??0,completedAt:new Date().toISOString()})},next_run_at=now()+interval_minutes*interval '1 minute',updated_at=now() WHERE id=${sub.subscriptionId} AND active_run_id=${run.id}`;}
+  if(!step){const [latest]=await tx`SELECT input FROM operation_runs WHERE id=${run.id}`;run={...run,input:latest!.input};const sub=run.input.members[0]!;await tx`UPDATE collection_subscriptions SET progress=${tx.json({lastPage:p.page,items:p.itemsRead??0,pages:p.pagesRead??0,details:p.detailsRead??0,completedAt:new Date().toISOString(),...(run.input.sharedHomepage?{sharedLastSample:(run.input.sharedHomepage as {sampledAt?:string}).sampledAt}: {})})},next_run_at=now()+interval_minutes*interval '1 minute',updated_at=now() WHERE id=${sub.subscriptionId} AND active_run_id=${run.id}`;}
   await advanceRun(tx,e,step?{stepKey:step,progress:p}:null);if(step)await queueOperationStep(tx,run.id);
 }
 async function pageResult(tx:Tx,e:Execution,run:RunRow,result:CollectionResult,receiptId:number){
@@ -158,7 +159,7 @@ export async function executePlatformCollection(e:Execution,run:RunRow){
   if(run.input.platform==="weibo"&&operation==="TXQPVGJG")parameters.page=String(page);
   if(run.step_key===step(run,"page")){
     const options=receiptOptions(e),window=String(run.input.window);
-    const response=await queryPage(run,parameters,window,options);
+    const response=run.input.sharedHomepageVersion===1&&run.actor==="schedule"&&["QEQLCKD6","QSL2ZSXM","XN3ULENA"].includes(operation)&&page===1?await querySharedHomepage(e,parameters):await queryPage(run,parameters,window,options);
     const pageResults=response.results.filter(r=>r.kind!=="query_summary");
     await sql.begin(async tx=>{
       await requireExecution(tx,e);

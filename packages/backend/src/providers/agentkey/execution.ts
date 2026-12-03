@@ -25,7 +25,7 @@ export async function executeAgentKeyStep(runId: number, stepVersion: number, jo
     else if(run.operation_key?.startsWith("agentkey.bilibili."))await executeAgentKeyBilibili(execution);
     else if(run.operation_key?.startsWith("agentkey.wechat_mp."))await executeAgentKeyWechat(execution);
     else if(run.operation_key?.startsWith("agentkey.toutiao."))await executeAgentKeyToutiao(execution);
-    else if(run.operation_key?.startsWith("agentkey.xiaohongshu."))await executeAgentKeyXiaohongshu(execution);
+    else if(run.operation_key==='user-columns.douyin'||run.operation_key?.startsWith("agentkey.xiaohongshu."))await executeAgentKeyXiaohongshu(execution);
     else if(run.operation_key?.startsWith("agentkey.douyin."))await executeDouyinSearch(execution);
     else throw new Error("Unsupported AgentKey platform");
     return { runId };

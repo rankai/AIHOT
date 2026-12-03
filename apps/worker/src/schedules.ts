@@ -1,3 +1,4 @@
+import {scheduleUserColumns} from "@aihot/backend/user-columns/collection";
 // Cron-style schedules (Asia/Shanghai). Each run is recorded in job_runs; missed slots run once.
 import type { PgBoss } from "pg-boss";
 import { FEATURES } from "@aihot/industry/features";
@@ -81,6 +82,7 @@ export const SCHEDULES: Scheduled[] = [
     : []),
   ...(collecting
     ? [
+        { name: "user-columns.schedule", cron: "*/5 * * * *", run: () => scheduleUserColumns() },
         { name: "sources.schedule", cron: "* * * * *", run: () => scheduleDueSources() },
         { name: "sources.adapt-intervals", cron: "20 4 * * *", run: adaptIntervals },
         // WeChat official accounts (paid), each once per its interval.

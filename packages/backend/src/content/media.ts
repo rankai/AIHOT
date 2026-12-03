@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { sanitizeBody } from "./sanitize.ts";
 
 interface MediaDimensions { width?: number | null; height?: number | null; alt?: string | null; poster?: string | null }
-export type MediaItem = MediaDimensions & ({ kind: "image"; url: string } | { kind: "video"; url?: string; confirmed?: true });
+export type MediaItem = MediaDimensions & ({ kind: "image"; url: string; role?: "cover" | "content" } | { kind: "video"; url?: string; confirmed?: true });
 
 export function mediaUrl(value: unknown, base?: string): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
@@ -26,7 +26,11 @@ export function mergeMedia(existing: MediaItem[] | null | undefined, incoming: M
     if (normalized.kind === "video" && normalized.confirmed !== true) delete normalized.confirmed;
     if (!url) delete (normalized as { url?: string }).url;
     const found = out.find((m) => m.kind === item.kind && m.url === url);
-    if (found) Object.assign(found, normalized);
+    if (found) {
+      const bodyImage = found.kind === "image" && found.role === "content";
+      Object.assign(found, normalized);
+      if (bodyImage && found.kind === "image") found.role = "content";
+    }
     else if (item.kind !== "image" || !hasImages) out.push(normalized);
   }
   return out;

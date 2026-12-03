@@ -1,3 +1,4 @@
+import {COLUMN_OPERATION,feedDemand} from "../../user-columns/store.ts";
 import { recoverMessageQueues } from "../../assistant/message-queue.ts";
 import { recoverAssistantChildren } from "../../assistant/execution.ts";
 import { candidateOutboundAllowed, subscriptionVideoFileKey, videoResolver, type VideoTarget, type VideoManifest } from "../../sources/subscription-video-candidates.ts";
@@ -55,6 +56,8 @@ async function videoLocalRecovery(tx:Tx,run:RunRow):Promise<boolean>{
 
 /** Only implemented read operations may automatically retry an unknown request. */
 function isReadOnlyStep(run: RunRow): boolean {
+  if(run.input.sharedHomepageVersion==='agentkey-xhs-homepage-v1')return false;
+  if(run.input.sharedHomepage && run.current_receipt_id===(run.input.sharedHomepage as {receiptId?:number}).receiptId)return false;
   if (run.provider === "assistant" || run.input.assistantParentTurnId) return false;
   if (run.provider === "aliyun") return run.step_key === "aliyun.wan.poll";
   if(run.operation_key===SUBSCRIPTION_VIDEO_DOWNLOAD)return run.step_key==="subscription.video.resolve";
@@ -85,6 +88,18 @@ export async function settleUnknownReceipt(tx: Tx, execution: Execution, run: Ru
 }
 
 export async function releaseOperationReceipt(receiptId: number, manual = false) {
+  // This version deliberately has no repurchase transition, including manual release.
+  // A frozen consumer proof remains authoritative after the feed moves to another round.
+  const [agentKeyShared]=await sql`SELECT 1 FROM account_feeds f
+    WHERE f.provider='agentkey' AND f.shared_homepage->>'version'='agentkey-xhs-homepage-v1'
+      AND (f.shared_homepage->>'receiptId'=${String(receiptId)} OR f.shared_homepage->'detail'->>'receiptId'=${String(receiptId)})
+    UNION ALL SELECT 1 FROM operation_runs r
+    WHERE r.provider='agentkey' AND r.input->>'sharedHomepageVersion'='agentkey-xhs-homepage-v1'
+      AND (r.input->'sharedHomepage'->>'receiptId'=${String(receiptId)} OR r.input->'sharedHomepage'->'detail'->>'receiptId'=${String(receiptId)})
+    LIMIT 1`;
+  if(agentKeyShared)return {released:false,requeued:0};
+  const [shared]=await sql`SELECT id FROM account_feeds WHERE shared_homepage->>'receiptId'=${String(receiptId)} OR shared_homepage->'detail'->>'receiptId'=${String(receiptId)} LIMIT 1`;
+  if(shared&&!manual)return {released:false,requeued:0};
   const owners = await sql<RunRow[]>`SELECT * FROM operation_runs WHERE current_receipt_id = ${receiptId} ORDER BY id`;
   return sql.begin(async (tx) => {
     await lockRunAdmission(tx, owners.map(run => run.id));
@@ -97,7 +112,7 @@ export async function releaseOperationReceipt(receiptId: number, manual = false)
       if (run.current_receipt_id !== receiptId || !["active", "waiting", ...(manual ? ["needs_review"] : [])].includes(run.status)) continue;
       if ((run.input.members.length || run.operation_key === SUBSCRIPTION_VIDEO_DOWNLOAD) && !eligible.length) continue;
       if (await settleExpiredCommentTask(tx,run)) continue;
-      if (!isReadOnlyStep(run)) continue;
+      if (!isReadOnlyStep(run) && !(manual&&run.input.sharedHomepage)) continue;
       if (!outboundAllowed(run)) continue;
       valid.push(run);
     }
@@ -133,7 +148,7 @@ export async function recoverOperations() {
   await recoverMessageQueues();
   const [cursor]=await sql`SELECT value FROM settings WHERE key='operations.recovery-cursor'`;
   const lastId=typeof cursor?.value === "number" ? cursor.value : 0;
-  const rows = await sql<RunRow[]>`SELECT * FROM operation_runs WHERE status IN ('active','waiting') AND operation_key IN ('assistant.coverVision','assistant.turn','aliyun.wan.animate-mix.generate','aliyun.wan.animate-mix.query','subscription.video.download',${agentKeyXOperations[0].route.operationKey},${agentKeyXOperations[1].route.operationKey},${agentKeyXOperations[2].route.operationKey},${agentKeyXOperations[3].route.operationKey},${agentKeyXOperations[4].route.operationKey},${agentKeyXOperations[5].route.operationKey},${agentKeyXOperations[6].route.operationKey},${agentKeyXOperations[7].route.operationKey},${agentKeyXOperations[8].route.operationKey},${agentKeyXOperations[9].route.operationKey},${agentKeyXOperations[10].route.operationKey},${agentKeyXOperations[11].route.operationKey},${agentKeyWeiboOperations[0].route.operationKey},${agentKeyWeiboOperations[1].route.operationKey},${agentKeyWeiboOperations[2].route.operationKey},${agentKeyWeiboOperations[3].route.operationKey},${agentKeyWeiboOperations[4].route.operationKey},${agentKeyWeiboOperations[5].route.operationKey},${agentKeyWeiboOperations[6].route.operationKey},${agentKeyWeiboOperations[7].route.operationKey},'redfox.xhs_comments.submit','redfox.xhs_comments.query','redfox.video.generate','redfox.video.query','redfox.ai_search.submit','redfox.ai_search.query','redfox.media.upload','x.search','mp.history','redfox.x.account','redfox.x.detail','redfox.x.timeline','redfox.image.generate','redfox.image.query','redfox.transcript.submit','redfox.transcript.query','redfox.sync.query','redfox.weibo.collection','redfox.platform.collection','redfox.wechat.collection',${douyinTrendingRoute.operationKey},${douyinCommentsRoute.operationKey},${douyinRepliesRoute.operationKey},${douyinTopicRoute.operationKey},${douyinFollowingRoute.operationKey},${douyinProfileRoute.operationKey},${douyinSearchRoute.operationKey},${douyinAccountPostsRoute.operationKey},${douyinDetailRoute.operationKey},${douyinSuggestRoute.operationKey},${douyinAccountSearchRoute.operationKey},${wechatArticlesRoute.operationKey},${wechatDetailRoute.operationKey},${wechatProfileRoute.operationKey},${wechatCommentsRoute.operationKey},${wechatRepliesRoute.operationKey},${wechatStatsRoute.operationKey},${toutiaoArticleRoute.operationKey},${toutiaoCommentsRoute.operationKey},${toutiaoProfileRoute.operationKey},${agentKeyXiaohongshuOperations[0].route.operationKey},${agentKeyXiaohongshuOperations[1].route.operationKey},${agentKeyXiaohongshuOperations[2].route.operationKey},${agentKeyXiaohongshuOperations[3].route.operationKey},${agentKeyXiaohongshuOperations[4].route.operationKey},${agentKeyXiaohongshuOperations[5].route.operationKey},${agentKeyXiaohongshuOperations[6].route.operationKey},${agentKeyXiaohongshuOperations[7].route.operationKey},${agentKeyXiaohongshuOperations[8].route.operationKey},${agentKeyBilibiliOperations[0]!.route.operationKey},${agentKeyBilibiliOperations[1]!.route.operationKey},${agentKeyBilibiliOperations[2]!.route.operationKey},${agentKeyBilibiliOperations[3]!.route.operationKey},${agentKeyBilibiliOperations[4]!.route.operationKey},${agentKeyBilibiliOperations[5]!.route.operationKey},${agentKeyBilibiliOperations[6]!.route.operationKey},${agentKeyBilibiliOperations[7]!.route.operationKey},${agentKeyBilibiliOperations[8]!.route.operationKey},${agentKeyBilibiliOperations[9]!.route.operationKey},${agentKeyBilibiliOperations[10]!.route.operationKey}) AND id > ${lastId} ORDER BY id LIMIT 200`;
+  const rows = await sql<RunRow[]>`SELECT * FROM operation_runs WHERE status IN ('active','waiting') AND operation_key IN ('user-columns.douyin','assistant.coverVision','assistant.turn','aliyun.wan.animate-mix.generate','aliyun.wan.animate-mix.query','subscription.video.download',${agentKeyXOperations[0].route.operationKey},${agentKeyXOperations[1].route.operationKey},${agentKeyXOperations[2].route.operationKey},${agentKeyXOperations[3].route.operationKey},${agentKeyXOperations[4].route.operationKey},${agentKeyXOperations[5].route.operationKey},${agentKeyXOperations[6].route.operationKey},${agentKeyXOperations[7].route.operationKey},${agentKeyXOperations[8].route.operationKey},${agentKeyXOperations[9].route.operationKey},${agentKeyXOperations[10].route.operationKey},${agentKeyXOperations[11].route.operationKey},${agentKeyWeiboOperations[0].route.operationKey},${agentKeyWeiboOperations[1].route.operationKey},${agentKeyWeiboOperations[2].route.operationKey},${agentKeyWeiboOperations[3].route.operationKey},${agentKeyWeiboOperations[4].route.operationKey},${agentKeyWeiboOperations[5].route.operationKey},${agentKeyWeiboOperations[6].route.operationKey},${agentKeyWeiboOperations[7].route.operationKey},'redfox.xhs_comments.submit','redfox.xhs_comments.query','redfox.video.generate','redfox.video.query','redfox.ai_search.submit','redfox.ai_search.query','redfox.media.upload','x.search','mp.history','redfox.x.account','redfox.x.detail','redfox.x.timeline','redfox.image.generate','redfox.image.query','redfox.transcript.submit','redfox.transcript.query','redfox.sync.query','redfox.weibo.collection','redfox.platform.collection','redfox.wechat.collection',${douyinTrendingRoute.operationKey},${douyinCommentsRoute.operationKey},${douyinRepliesRoute.operationKey},${douyinTopicRoute.operationKey},${douyinFollowingRoute.operationKey},${douyinProfileRoute.operationKey},${douyinSearchRoute.operationKey},${douyinAccountPostsRoute.operationKey},${douyinDetailRoute.operationKey},${douyinSuggestRoute.operationKey},${douyinAccountSearchRoute.operationKey},${wechatArticlesRoute.operationKey},${wechatDetailRoute.operationKey},${wechatProfileRoute.operationKey},${wechatCommentsRoute.operationKey},${wechatRepliesRoute.operationKey},${wechatStatsRoute.operationKey},${toutiaoArticleRoute.operationKey},${toutiaoCommentsRoute.operationKey},${toutiaoProfileRoute.operationKey},${agentKeyXiaohongshuOperations[0].route.operationKey},${agentKeyXiaohongshuOperations[1].route.operationKey},${agentKeyXiaohongshuOperations[2].route.operationKey},${agentKeyXiaohongshuOperations[3].route.operationKey},${agentKeyXiaohongshuOperations[4].route.operationKey},${agentKeyXiaohongshuOperations[5].route.operationKey},${agentKeyXiaohongshuOperations[6].route.operationKey},${agentKeyXiaohongshuOperations[7].route.operationKey},${agentKeyXiaohongshuOperations[8].route.operationKey},${agentKeyBilibiliOperations[0]!.route.operationKey},${agentKeyBilibiliOperations[1]!.route.operationKey},${agentKeyBilibiliOperations[2]!.route.operationKey},${agentKeyBilibiliOperations[3]!.route.operationKey},${agentKeyBilibiliOperations[4]!.route.operationKey},${agentKeyBilibiliOperations[5]!.route.operationKey},${agentKeyBilibiliOperations[6]!.route.operationKey},${agentKeyBilibiliOperations[7]!.route.operationKey},${agentKeyBilibiliOperations[8]!.route.operationKey},${agentKeyBilibiliOperations[9]!.route.operationKey},${agentKeyBilibiliOperations[10]!.route.operationKey}) AND id > ${lastId} ORDER BY id LIMIT 200`;
   let requeued = 0, released = 0;
   for (const snapshot of rows) {
     try {
@@ -141,6 +156,12 @@ export async function recoverOperations() {
         await lockRunAdmission(tx, [snapshot.id]);
         const { run, eligible } = await lockRun(tx, snapshot.id);
         if (!["active", "waiting"].includes(run.status)) return 0;
+        if(run.operation_key===COLUMN_OPERATION&&!await feedDemand(tx,String(run.input.feedId))){
+          const [pending]=run.current_receipt_id?await tx`SELECT status FROM receipts WHERE id=${run.current_receipt_id}`:[];
+          await tx`UPDATE operation_runs SET status=${['unknown','pending'].includes(pending?.status)?'needs_review':'stopped'},generation=generation+1,wait_reason='No active private subscribers',next_attempt_at=NULL WHERE id=${run.id}`;
+          await tx`UPDATE account_feeds SET active_run_id=NULL,next_run_at=now() WHERE id=${String(run.input.feedId)} AND active_run_id=${run.id}`;
+          return 0;
+        }
         // Local closeout precedes receipt recovery, even when outbound calls are disabled.
         if ((run.input.members.length || run.operation_key === SUBSCRIPTION_VIDEO_DOWNLOAD) && !eligible.length) {
           await tx`UPDATE operation_runs SET status = 'stopped', generation=generation+1, wait_reason = 'Execution configuration no longer eligible',

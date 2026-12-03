@@ -1,3 +1,4 @@
+import {COLUMN_OPERATION,feedDemand} from "../../user-columns/store.ts";
 import { normalizedEnvironment, type BudgetContext } from "../receipts.ts";
 import { assertKnownNonVideoCost, isAdminToolActor } from '../tool-cost-policy.ts';
 import { lockAssetInputs } from "../../operations/assets.ts";
@@ -131,6 +132,7 @@ export async function lockRun(tx: Tx, id: number): Promise<{ run: RunRow; eligib
   // Frozen input may be read without locking; lock order is subscriptions, sources, run, receipt.
   const [snapshot] = await tx<RunRow[]>`SELECT * FROM operation_runs WHERE id = ${id}`;
   if (!snapshot) throw new StaleOperationError("Operation not found");
+  if(snapshot.operation_key===COLUMN_OPERATION)await tx`SELECT pg_advisory_xact_lock(hashtext('user-columns:lifecycle'))`;
   const eligible = snapshot.operation_key === SUBSCRIPTION_VIDEO_DOWNLOAD
     ? await eligibleVideoDownloadMembers(tx, snapshot.input.members, snapshot.input.videoDownloadOwnership)
     : await eligibleMembers(tx, id, snapshot.input.members, snapshot.input.forceSourceId);
@@ -140,6 +142,13 @@ export async function lockRun(tx: Tx, id: number): Promise<{ run: RunRow; eligib
 }
 
 export async function requireExecution(tx: Tx, execution: Execution): Promise<RunRow> {
+  const [columnRun]=await tx`SELECT provider,operation_key,input FROM operation_runs WHERE id=${execution.runId}`;
+  if(columnRun?.operation_key===COLUMN_OPERATION){
+    await tx`SELECT pg_advisory_xact_lock(hashtext('user-columns:lifecycle'))`;
+    await tx`SELECT u.id FROM site_users u WHERE EXISTS(SELECT 1 FROM user_column_accounts a JOIN user_columns c ON c.id=a.column_id WHERE a.feed_id=${String(columnRun.input.feedId)} AND c.owner_user_id=u.id AND c.deleted_at IS NULL) ORDER BY u.id FOR SHARE`;
+    const [feed]=await tx`SELECT provider,execution_version,active_run_id,operation_id,validated_config FROM account_feeds WHERE id=${String(columnRun.input.feedId)} FOR UPDATE`;
+    if(!feed||feed.provider!==columnRun.provider||feed.operation_id!==(columnRun.input.operationId??'QEQLCKD6')||stableJson(feed.validated_config)!==stableJson(columnRun.input.parameters)||feed.execution_version!==columnRun.input.feedVersion||feed.active_run_id!==execution.runId||!await feedDemand(tx,String(columnRun.input.feedId)))throw new StaleOperationError("Private feed no longer has eligible demand");
+  }
   const [owner] = await tx`SELECT provider,actor,input FROM operation_runs WHERE id=${execution.runId}`;
   if (owner?.provider === "assistant" || owner?.input.assistantParentTurnId) {
     const member = await lockMemberAdmission(tx, owner.actor);

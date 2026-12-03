@@ -1,5 +1,6 @@
+import {querySharedHomepage,validateSharedProof} from '../user-columns/shared-page.ts';
 import {registerImportedVideo} from "./subscription-video.ts";
-import {videoMediaFromHtml} from "../content/media.ts";
+import {collectedWechat} from "../content/collected-work.ts";
 import { sql,type Tx } from "../db.ts";
 import { parseWechat,queryWechat,wechatArticleUrl,type WechatResult } from "../providers/redfox/wechat.ts";
 import { parseRedfoxJson,RedfoxResponseError } from "../providers/redfox/client.ts";
@@ -7,11 +8,8 @@ import { mpOperations } from "./mp-replacement.ts";
 import { advanceRun,receiptOptions,requireExecution,retainCurrentReceipt,saveResult,type Execution,type RunRow,type OperationProgress } from "../providers/operations/store.ts";
 import { queueOperationStep } from "../providers/operations/queue.ts";
 import { decideTimeline,upsertMaterial } from "../content/materials.ts";
-import { sanitizeBody } from "../content/sanitize.ts";
-import { stripTags } from "../lib/text.ts";
 import { identityKeyForUrl } from "../lib/url.ts";
 import { queueProcessing } from "../jobs/content.ts";
-import {wechatMedia} from "../providers/redfox/video-media.ts";
 interface Input {mode:string;source:{id:string;cursor:Record<string,unknown>};library:"wide"|"premium";mapping:{parameters:Record<string,string>;identity:{wxId:string|null;bizInfo:string|null}};window:string;startedAt:string}
 interface Progress extends OperationProgress{pageReceiptId:number;indices:number[];index:number;pageCount:number}
 function record(item:WechatResult){return item.data.record as Record<string,unknown>;}
@@ -25,7 +23,7 @@ function checkAuthor(item:WechatResult,input:Input){
 async function finish(tx:Tx,e:Execution,run:RunRow,input:Input,receiptId:number,count:number){
   await saveResult(tx,e,{itemKey:"page",kind:"page",data:{count,scope:"latest-first-page",limit:8},receiptId});
   if(input.mode==="collection"){
-    await tx`UPDATE collection_subscriptions SET progress=${tx.json({...input.source.cursor,lastCheckedAt:new Date().toISOString()} as never)},next_run_at=now()+make_interval(mins=>interval_minutes),updated_at=now() WHERE id=${run.input.members[0]!.subscriptionId} AND active_run_id=${run.id}`;
+    await tx`UPDATE collection_subscriptions SET progress=${tx.json({...input.source.cursor,...(run.input.sharedHomepage?{sharedLastSample:(run.input.sharedHomepage as {sampledAt:string}).sampledAt}:{}),lastCheckedAt:new Date().toISOString()} as never)},next_run_at=now()+make_interval(mins=>interval_minutes),updated_at=now() WHERE id=${run.input.members[0]!.subscriptionId} AND active_run_id=${run.id}`;
     await tx`UPDATE sources SET last_ok_at=now(),last_fetch_at=now(),fail_count=0,last_error=NULL,health='ok' WHERE id=${input.source.id}`;
   }
   await advanceRun(tx,e,null);
@@ -37,12 +35,13 @@ export async function executeRedfoxMpStep(e:Execution,snapshot:RunRow){
   const paid=receiptOptions(e);
   const params={...input.mapping.parameters,offset:0,sortType:ops.sortType};
   if(snapshot.step_key==="redfox.wechat.page"){
-    const page=await queryWechat(ops.list,params,input.window,paid,"collect");
+    const page=snapshot.input.sharedHomepageVersion===1&&ops.list==='8IQD0BJC'?await querySharedHomepage(e,params):await queryWechat(ops.list,params,input.window,paid,'collect');
     await sql.begin(async tx=>{
       const run=await requireExecution(tx,e);
       const indices:number[]=[];
       for(const [index,item] of page.results.entries()){
         if(indices.length>=Number(run.limits.items??8))break;
+        if(item.kind!=='wechat_work')throw new RedfoxResponseError('Unexpected MP list item');
         uuid(item);checkAuthor(item,input);
         const [known]=await tx`SELECT body_status,discovered_at,raw FROM articles WHERE identity_key=${identityKeyForUrl(original(item)!.url)}`;
         const retry=known?.raw?.redfoxMp?.bodyRetry??known?.raw?.dajiala?.bodyRetry;
@@ -58,6 +57,7 @@ export async function executeRedfoxMpStep(e:Execution,snapshot:RunRow){
   if(snapshot.step_key!=="redfox.wechat.detail")throw new RedfoxResponseError("Unknown MP step");
   const p=snapshot.progress as Progress;
   if(!p.retainedReceiptIds?.includes(p.pageReceiptId)||p.index>=Number(snapshot.limits.details??8))throw new RedfoxResponseError("MP retained page or detail bound invalid");
+  if(snapshot.input.sharedHomepage)await validateSharedProof(sql,snapshot.input,p.pageReceiptId);
   const [stored]=await sql`SELECT response,status FROM receipts WHERE id=${p.pageReceiptId}`;
   if(!["received","completed"].includes(stored?.status)||typeof stored?.response?.body!=="string")throw new RedfoxResponseError("Retained MP page response unavailable");
   const envelope=parseRedfoxJson(stored.response.body) as {data:unknown};
@@ -74,19 +74,16 @@ export async function executeRedfoxMpStep(e:Execution,snapshot:RunRow){
   if(!!pageUrl.bizInfo===!!detailUrl.bizInfo&&pageUrl.url!==detailUrl.url)throw new RedfoxResponseError("MP detail original differs from the listed work");
   await sql.begin(async tx=>{
     const run=await requireExecution(tx,e);checkAuthor(item,input);checkAuthor(value,input);
-    const raw=record(value),listed=record(item),html=typeof raw.content==="string"&&raw.content.trim()?sanitizeBody(raw.content,detailUrl.url):null;
-    const body=html?stripTags(html):null;
-    const time=raw.publishTime??listed.publishTime;
-    const parsed=typeof time==="string"&&/(?:Z|[+-]\d{2}:?\d{2})$/.test(time)?new Date(time):null;
-    const publishedAt=parsed&&Number.isFinite(parsed.getTime())?parsed:null,discoveredAt=new Date(input.startedAt);
+    const raw=record(value),listed=record(item),time=raw.publishTime??listed.publishTime;
+    const work=collectedWechat({provider:'redfox',operationId:ops.detail,url:detailUrl.url,title:String(raw.title??listed.title??"公众号作品"),record:{...raw,summary:raw.summary??listed.summary,publishTime:time}});
+    const body=work.bodyText,publishedAt=work.publishedAt,discoveredAt=new Date(input.startedAt);
     const [known]=await tx`SELECT id,source_id,raw FROM articles WHERE identity_key=${identityKeyForUrl(detailUrl.url)} FOR UPDATE`;
     const attempts=Number(known?.raw?.redfoxMp?.bodyRetry?.attempts??known?.raw?.dajiala?.bodyRetry?.attempts??0)+1;
     const provenance={library:input.library,workUuid,pageReceiptId:p.pageReceiptId,authorEvidence:"account-list-context",...(body?{}:{bodyRetry:{attempts}})};
     let articleId:string|undefined;
     if(input.mode==="collection"){
-      const material=await upsertMaterial({sourceId:input.source.id,url:detailUrl.url,title:String(raw.title??listed.title??"公众号作品"),author:typeof raw.author==="string"?raw.author:null,
-        excerpt:typeof raw.summary==="string"?raw.summary:typeof listed.summary==="string"?listed.summary:null,bodyText:body||null,bodyHtml:body?html:null,bodyStatus:body?"ok":"none",
-        media:[...wechatMedia(raw),...(typeof raw.content==="string"?videoMediaFromHtml(raw.content,detailUrl.url):[])],publishedAt,discoveredAt,backfill:!input.source.cursor.lastCheckedAt?"first-import":decideTimeline(publishedAt,discoveredAt).publishedAt?null:"redfox-import-unknown-time",via:"fetch",raw:{redfoxMp:provenance,publishTime:time??null}},tx);
+      const material=await upsertMaterial({...work,sourceId:input.source.id,bodyStatus:body?"ok":"none",
+        discoveredAt,backfill:!input.source.cursor.lastCheckedAt?"first-import":decideTimeline(publishedAt,discoveredAt).publishedAt?null:"redfox-import-unknown-time",via:"fetch",raw:{redfoxMp:provenance,publishTime:time??null}},tx);
       articleId=material.articleId;
       if(known?.source_id===input.source.id)await tx`UPDATE articles SET raw=jsonb_set(raw,'{redfoxMp}',${tx.json(provenance)}) WHERE id=${material.articleId}`;
       if(material.created||material.revised)await queueProcessing(material.articleId,{db:tx});

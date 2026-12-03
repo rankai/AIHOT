@@ -1,3 +1,4 @@
+import {validateSharedProof} from "../../user-columns/shared-page.ts";
 import { z } from "zod";
 import type { Db } from '../../db.ts';
 import { UnsupportedReplacement } from '../../sources/x-replacement.ts';
@@ -13,5 +14,6 @@ export async function collectionDiscoveredAt(tx:Db,raw:Record<string,unknown>,pl
     AND z.kind='query_summary' AND z.data->>'platform'=${platform} AND z.data->>'operationId'=${operation}
     AND z.item_key='page:'||(z.data->>'page') AND p.model=${operation} AND p.status IN ('received','completed')`;
   if(!page)throw new UnsupportedReplacement("Source page does not verify this collection result");
+  if(snapshot.input.sharedHomepage && ["QEQLCKD6","QSL2ZSXM","XN3ULENA"].includes(operation)){const [p]=await tx`SELECT data FROM operation_results WHERE id=${Number(pageId)}`;if(p?.data.page===1)await validateSharedProof(tx,snapshot.input,snapshot.receipt_id);}
   return new Date(page.created_at);
 }

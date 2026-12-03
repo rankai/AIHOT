@@ -1,3 +1,4 @@
+import {contentKind} from './presentation.ts';
 // The single entrance for new material from every channel (collectors, external reports, imports).
 // It owns identity, revisions and the timeline rule, so no entrance can bypass them.
 import { sql, type Db } from "../db.ts";
@@ -22,6 +23,7 @@ export interface XPostData {
 }
 
 export interface MaterialInput {
+  contentKind?: "unknown" | "text" | "image" | "video";
   sourceId: string;
   url: string;
   title: string;
@@ -150,12 +152,12 @@ async function upsertIn(db: Db, m: MaterialInput): Promise<MaterialResult> {
   const [inserted] = await db<{ id: string }[]>`
     INSERT INTO articles (id, source_id, identity_key, url, title, author, language, published_at, published_at_claim,
       discovered_at, source_updated_at, timeline_at, backfill, backfill_reason, revision, content_hash, excerpt,
-      body_text, body_html, body_status, media, x_post, raw)
+      body_text, body_html, body_status, media, x_post, raw, content_kind)
     VALUES (${newId}, ${m.sourceId}, ${identityKey}, ${m.url}, ${title}, ${m.author ?? null}, ${m.language ?? null},
       ${t.publishedAt}, ${m.publishedAt ?? null}, ${discoveredAt}, ${sourceUpdatedAt}, ${t.timelineAt},
       ${t.backfill}, ${t.backfillReason}, 1, ${hash}, ${m.excerpt ?? null}, ${incomingText}, ${incomingHtml},
       ${m.bodyStatus ?? (hasBody ? "ok" : "pending")}, ${db.json(incomingMedia as never)},
-      ${m.xPost ? db.json(m.xPost as never) : null}, ${m.raw === undefined ? null : db.json(m.raw as never)})
+      ${m.xPost ? db.json(m.xPost as never) : null}, ${m.raw === undefined ? null : db.json(m.raw as never)}, ${contentKind(m.contentKind)})
     ON CONFLICT (identity_key) DO NOTHING RETURNING id`;
   if (inserted) {
     await db`INSERT INTO article_revisions (article_id, revision, content_hash, title, body_text)
@@ -185,6 +187,9 @@ async function upsertIn(db: Db, m: MaterialInput): Promise<MaterialResult> {
   // Reject an already superseded text rendering before it can restore corrected media.
   const [seen] = existing!.content_hash !== null && existing!.content_hash !== next ? await db`SELECT 1 FROM article_revisions WHERE article_id = ${existing!.id} AND content_hash = ${next} LIMIT 1` : [];
   if (seen) return unchanged;
+  // Metadata only: never downgrade/correct a known kind without a trusted sampling watermark.
+  // This follows both same-source and superseded-body guards, and does not queue text processing.
+  if (contentKind(m.contentKind) !== 'unknown') await db`UPDATE articles SET content_kind=${contentKind(m.contentKind)} WHERE id=${existing!.id} AND content_kind='unknown'`;
   const mediaCurrent = !existing!.source_updated_at || (sourceUpdatedAt && sourceUpdatedAt >= existing!.source_updated_at);
   const media = mediaCurrent ? mergeMedia(existing!.media, incomingMedia) : existing!.media;
   if (JSON.stringify(media) !== JSON.stringify(existing!.media)) await db`UPDATE articles SET media = ${db.json(media as never)} WHERE id = ${existing!.id}`;
