@@ -1,6 +1,6 @@
 import './setup.ts';
 import assert from 'node:assert/strict';
-import {test,after} from 'node:test';
+import {test,before,after} from 'node:test';
 import {createServer,get} from 'node:http';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
@@ -31,7 +31,11 @@ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
 const base=`http://127.0.0.1:${address().port}`;
 const app=Fastify();
 app.get('/video/:variant',mediaRouteOptions,async(req,reply)=>{try{return await sendContentVideo(req,reply,{content_kind:'video',media:[{kind:'video',confirmed:true,url:base+'/'+(req.params as {variant:string}).variant}]});}catch(error){return accountProblem(error,req,reply);}});
-after(async()=>{await app.close();await getGlobalDispatcher().close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));const {closeDb}=await import('@aihot/backend/db');await closeDb();});
+const previousAllowPrivateNetworkFetch=config.allowPrivateNetworkFetch;
+before(()=>{config.allowPrivateNetworkFetch=true;});
+after(async()=>{
+ config.allowPrivateNetworkFetch=previousAllowPrivateNetworkFetch;
+ await app.close();await getGlobalDispatcher().close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));const {closeDb}=await import('@aihot/backend/db');await closeDb();});
 const consume=async(stream:Awaited<ReturnType<typeof guardedStream>>)=>{const chunks:Buffer[]=[];if(stream.body)for await(const b of stream.body)chunks.push(b);return Buffer.concat(chunks);};
 
 test('video route streams GET/HEAD/Range/416 and never forwards reader credentials',async()=>{

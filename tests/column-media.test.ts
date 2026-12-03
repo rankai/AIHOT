@@ -1,10 +1,11 @@
 import './setup.ts';
-import {test,after} from 'node:test';
+import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {createServer} from 'node:http';
 import sharp from 'sharp';
 import {sql,closeDb} from '@aihot/backend/db';
+import {config} from '@aihot/backend/config';
 import {sha256} from '@aihot/backend/lib/ids';
 import {listItems} from '@aihot/backend/user-columns/store';
 import {mergeMedia} from '@aihot/backend/content/media';
@@ -20,7 +21,11 @@ const server=createServer((req,res)=>{hits++;if(req.url?.endsWith('/video')){res
 await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
 const upstream=`http://127.0.0.1:${(server.address() as {port:number}).port}/image`;
 const app=await buildApp();
-after(async()=>{await app.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await closeDb();});
+const previousAllowPrivateNetworkFetch=config.allowPrivateNetworkFetch;
+before(()=>{config.allowPrivateNetworkFetch=true;});
+after(async()=>{
+ config.allowPrivateNetworkFetch=previousAllowPrivateNetworkFetch;
+ await app.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await closeDb();});
 
 test('private image DTO and GET/HEAD check current owner and relationship before cache or upstream',async()=>{
  const [db]=await sql`SELECT current_database() AS name,inet_server_port() AS port`;assertConfiguredTestDatabase(db!.name,db!.port);

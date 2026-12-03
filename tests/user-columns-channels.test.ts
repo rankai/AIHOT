@@ -17,6 +17,7 @@ import {autoReleaseUnknownReceipts} from '@aihot/backend/admin/runs';
 import {recoverOperations,releaseOperationReceipt} from '@aihot/backend/providers/operations/recovery';
 import {costs} from '@aihot/backend/admin/costs';
 type Op='XN3ULENA'|'8IQD0BJC';
+const previousEnvironmentName=config.environmentName;
 const limits={enabled:true,columnsPerUser:100,accountsPerColumn:10,accountsPerUser:200,newFeedsPerDay:10000,totalFeeds:100000,callsPerDay:100000,maxPriceCny:0.1,intervalMinutes:1440,retentionDays:30};
 let settings:any[],budgets:any[],prices:any[],users:number[]=[],server:Awaited<ReturnType<typeof stub>>;
 let response:any,details=0,hold:ReturnType<typeof gate>|null=null,arrived:ReturnType<typeof gate>|null=null;
@@ -25,6 +26,7 @@ async function step(id:number){const r=await row(id);await executeOperationStep(
 async function resume(id:number){const r=await row(id);if(r.status==='waiting')await sql.begin(tx=>resumeRun(tx,{runId:id,stepVersion:r.step_version,generation:r.generation}));}
 async function finish(id:number){for(let i=0;i<12;i++){const r=await row(id);if(r.status!=='active')return r;await step(id);}return row(id);}
 before(async()=>{
+ config.environmentName='test';
  const [d]=await sql`SELECT current_database() name,inet_server_port() port`;assertConfiguredTestDatabase(d!.name,d!.port);
  settings=await sql`SELECT * FROM settings WHERE key='user-columns'`;budgets=await sql`SELECT * FROM budgets WHERE service='redfox.collect'`;prices=await sql`SELECT * FROM service_prices WHERE service='redfox.collect' AND model IN ('XN3ULENA','8IQD0BJC','1LDQ7E1C')`;
  await sql`INSERT INTO settings(key,value) VALUES('user-columns',${sql.json(limits)}) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`;
@@ -35,6 +37,7 @@ before(async()=>{
  process.env.REDFOX_TEST_BASE_URL=server.url;process.env.REDFOX_API_KEY='fake-columns';process.env.REDFOX_CALLS_ENABLED='true';process.env.COLLECT_ENABLED='true';config.allowPrivateNetworkFetch=true;
 });
 after(async()=>{
+ config.environmentName=previousEnvironmentName;
  process.env.COLLECT_ENABLED='false';process.env.REDFOX_CALLS_ENABLED='false';
  const errors:unknown[]=[];
  try{
