@@ -3,6 +3,9 @@ export function safeAccountReturn(value: string | null | undefined): string {
   if (!value || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u0020]/.test(value)) return "/tools";
   try {
     const url = new URL(value, "https://account.local");
+    // During client navigation, React Router loaders receive a data request URL.
+    if (url.pathname.endsWith(".data")) url.pathname = url.pathname.slice(0, -".data".length);
+    if (url.searchParams.has("_routes")) url.searchParams.delete("_routes");
     const path = decodeURIComponent(url.pathname);
     if (url.origin !== "https://account.local" || /[\\\u0000-\u0020]/.test(path) || path.startsWith("//") || /^\/(?:api|admin|login|register)(?:\/|$)/i.test(path)) return "/tools";
     return url.pathname + url.search + url.hash;

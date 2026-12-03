@@ -14,6 +14,17 @@ test("account sign-in returns only to same-origin reader pages", () => {
   assert.equal(ACCOUNT_HEADERS["Cache-Control"], "private, no-store");
 });
 
+test("account sign-in returns data requests to their reader pages", () => {
+  assert.equal(safeAccountReturn("/account/columns.data"), "/account/columns");
+  assert.equal(
+    safeAccountReturn("/account/columns/id.data?after=cursor&_routes=routes%2Faccount-column#x"),
+    "/account/columns/id?after=cursor#x",
+  );
+  for (const unsafe of ["/login.data", "/api.data", "/admin.data", "/register.data", "/%61dmin.data", "/%2f%2fother.test.data"]) {
+    assert.equal(safeAccountReturn(unsafe), "/tools", unsafe);
+  }
+});
+
 test("credit navigation carries only a safe assistant destination", () => {
   for (const path of ["/assistant", "/assistant/xiaohongshu", "/assistant/sessions/owned-session#assistant-fees"]) {
     assert.equal(safeAssistantReturn(path), path);
